@@ -253,10 +253,13 @@ class FirestoreFoodCatalogReader implements FoodCatalogReader {
       }
     } catch (_) {}
 
-    final mock = PantryMockData.initialFoods.cast<FoodItem?>().firstWhere(
-          (f) => f?.id == foodId,
-          orElse: () => null,
-        );
+    FoodItem? mock;
+    for (final f in PantryMockData.initialFoods) {
+      if (f.id == foodId) {
+        mock = f;
+        break;
+      }
+    }
     if (mock != null) {
       return FoodSummary(
         id: mock.id,
