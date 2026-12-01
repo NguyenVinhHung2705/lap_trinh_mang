@@ -540,9 +540,11 @@ class PantryRepository {
 
     if (existingRows.isNotEmpty) {
       foodId = existingRows.first['id'] as String;
+      final existingUnit =
+          (existingRows.first['don_vi_co_so'] as String?)?.trim() ?? '';
       final updateMap = <String, dynamic>{
         'ten_danh_muc': categoryName,
-        'don_vi_co_so': trimmedUnit,
+        if (existingUnit.isEmpty) 'don_vi_co_so': trimmedUnit,
       };
       if (trimmedBarcode != null) {
         updateMap['ma_vach'] = trimmedBarcode;

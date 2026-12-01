@@ -140,16 +140,16 @@ void main() {
           id: 'batch_beef_1',
           foodId: 'food_beef',
           locationId: 'fridge_top',
-          importDate: DateTime(2026, 11, 10),
-          expiryDate: DateTime(2026, 11, 20),
+          importDate: DateTime.now().subtract(const Duration(days: 2)),
+          expiryDate: DateTime.now().add(const Duration(days: 5)),
           availableQuantity: 500.0, // Enough (needs 300g)
         ),
         PantryBatchInfo(
           id: 'batch_carrot_1',
           foodId: 'food_carrot',
           locationId: 'pantry_shelf',
-          importDate: DateTime(2026, 11, 10),
-          expiryDate: DateTime(2026, 11, 20),
+          importDate: DateTime.now().subtract(const Duration(days: 2)),
+          expiryDate: DateTime.now().add(const Duration(days: 5)),
           availableQuantity: 50.0, // Shortage! (needs 200g, shortage = 150g)
         ),
       ]);
@@ -293,5 +293,5 @@ void main() {
 
 /// Minimal mock to satisfy constructor dependency in offline tests.
 class _DummyMealRepository extends MealRepository {
-  _DummyMealRepository() : super(firestore: null);
+  _DummyMealRepository() : super(supabase: null);
 }

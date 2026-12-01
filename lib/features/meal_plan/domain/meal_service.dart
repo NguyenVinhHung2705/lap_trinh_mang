@@ -302,19 +302,35 @@ class SupabaseFoodCatalogReader implements FoodCatalogReader {
         .toList();
   }
 
+  static String _canonicalUnitId(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return switch (lower) {
+      'g' || 'gram' || 'gam' => 'unit_g',
+      'kg' => 'unit_kg',
+      'ml' => 'unit_ml',
+      'l' || 'lit' || 'lít' => 'unit_l',
+      'quả' || 'qua' => 'unit_qua',
+      'gói' || 'goi' => 'unit_goi',
+      'hộp' || 'hop' => 'unit_hop',
+      'chai' => 'unit_chail',
+      _ => raw.trim(),
+    };
+  }
+
   @override
   Future<UnitInfo?> getUnit(String unitId) async {
+    final canonicalId = _canonicalUnitId(unitId);
     try {
       final rows =
-          await _db.from('don_vi').select().eq('id', unitId).limit(1);
+          await _db.from('don_vi').select().eq('id', canonicalId).limit(1);
       if (rows.isNotEmpty) return _mapUnit(rows.first);
     } catch (_) {}
-    return _fallbackUnit(unitId);
+    return _fallbackUnit(canonicalId);
   }
 
   /// Offline/demo fallback when `don_vi` has no row for [unitId].
   static UnitInfo? _fallbackUnit(String unitId) {
-    final id = unitId.trim();
+    final id = _canonicalUnitId(unitId);
     if (id.isEmpty) return null;
     final lower = id.toLowerCase();
     const mass = {'g', 'gram', 'kg', 'mg', 'unit_g', 'unit_kg'};
