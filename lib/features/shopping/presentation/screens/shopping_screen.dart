@@ -1,9 +1,10 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/models/shopping_list.dart';
+import '../../data/shopping_repository.dart';
 import '../providers/shopping_providers.dart';
 import '../widgets/shopping_list_card.dart';
 import 'shopping_detail_screen.dart';
@@ -32,13 +33,22 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
-  String get _currentUserId {
-    if (widget.userId != null) return widget.userId!;
-    try {
-      return FirebaseAuth.instance.currentUser?.uid ?? 'test_user_id';
-    } catch (_) {
-      return 'test_user_id';
-    }
+  String get _currentUserId =>
+      widget.userId ?? ref.read(currentUserIdProvider);
+
+  String _formatError(Object err) {
+    if (err is ShoppingException) return err.message;
+    return err.toString().replaceFirst('Exception: ', '');
+  }
+
+  void _showErrorSnackBar(BuildContext context, Object? err) {
+    if (!mounted || err == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(_formatError(err)),
+        backgroundColor: AppColors.statusDanger,
+      ),
+    );
   }
 
   @override
@@ -55,7 +65,8 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
 
   @override
   Widget build(BuildContext context) {
-    final userId = _currentUserId;
+    final userId =
+        widget.userId ?? ref.watch(currentUserIdProvider) ?? 'guest_user';
     final listsAsync = ref.watch(shoppingListsStreamProvider(userId));
 
     return Scaffold(
@@ -243,150 +254,171 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
     );
   }
 
-  void _showCreateListDialog(BuildContext context) {
+  Future<void> _showCreateListDialog(BuildContext context) async {
     final controller = TextEditingController();
     final noteController = TextEditingController();
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppColors.radiusModal),
-        ),
-        title: const Text(
-          'Tạo danh sách mua sắm',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: AppColors.textPrimary,
+    try {
+      final result = await showDialog<({String name, String note})>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppColors.radiusModal),
           ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: 'Tên danh sách *',
-                hintText: 'Ví dụ: Đi siêu thị cuối tuần',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(AppColors.radiusInput),
-                ),
-              ),
+          title: const Text(
+            'Tạo danh sách mua sắm',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: AppColors.textPrimary,
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: noteController,
-              decoration: InputDecoration(
-                labelText: 'Ghi chú (tùy chọn)',
-                hintText: 'Ví dụ: Mua cho cả tuần tới',
-                border: OutlineInputBorder(
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Tên danh sách *',
+                  hintText: 'Ví dụ: Đi siêu thị cuối tuần',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppColors.radiusInput),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: noteController,
+                decoration: InputDecoration(
+                  labelText: 'Ghi chú (tùy chọn)',
+                  hintText: 'Ví dụ: Mua cho cả tuần tới',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppColors.radiusInput),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Hủy',
+                  style: TextStyle(color: AppColors.textSecondary)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final name = controller.text.trim();
+                if (name.isEmpty) return;
+                Navigator.of(ctx).pop((
+                  name: name,
+                  note: noteController.text.trim(),
+                ));
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(AppColors.radiusInput),
                 ),
               ),
+              child: const Text('Tạo',
+                  style: TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Hủy',
-                style: TextStyle(color: AppColors.textSecondary)),
+      );
+
+      if (result == null || !mounted) return;
+      final created = await ref
+          .read(shoppingListControllerProvider.notifier)
+          .createList(
+            userId: _currentUserId,
+            name: result.name,
+            note: result.note,
+          );
+
+      if (!mounted) return;
+      if (created != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Đã tạo danh sách "${created.name}"'),
+            backgroundColor: AppColors.statusSuccess,
           ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = controller.text.trim();
-              if (name.isEmpty) return;
+        );
+      } else {
+        final err = ref.read(shoppingListControllerProvider).error;
+        _showErrorSnackBar(context, err ?? 'Không thể tạo danh sách mua sắm.');
+      }
+    } finally {
+      controller.dispose();
+      noteController.dispose();
+    }
+  }
 
-              Navigator.of(ctx).pop();
-              final created = await ref
-                  .read(shoppingListControllerProvider.notifier)
-                  .createList(
-                    userId: _currentUserId,
-                    name: name,
-                    note: noteController.text.trim(),
-                  );
+  Future<void> _showRenameDialog(BuildContext context, ShoppingList list) async {
+    final controller = TextEditingController(text: list.name);
 
-              if (created != null && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Đã tạo danh sách "${created.name}"'),
-                    backgroundColor: AppColors.statusSuccess,
-                  ),
-                );
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              shape: RoundedRectangleBorder(
+    try {
+      final newName = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppColors.radiusModal),
+          ),
+          title: const Text('Đổi tên danh sách'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Tên danh sách',
+              border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(AppColors.radiusInput),
               ),
             ),
-            child: const Text('Tạo',
-                style: TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.bold)),
           ),
-        ],
-      ),
-    );
-  }
-
-  void _showRenameDialog(BuildContext context, ShoppingList list) {
-    final controller = TextEditingController(text: list.name);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppColors.radiusModal),
-        ),
-        title: const Text('Đổi tên danh sách'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: 'Tên danh sách',
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(AppColors.radiusInput),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Hủy'),
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Hủy'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final newName = controller.text.trim();
-              if (newName.isEmpty || newName == list.name) {
-                Navigator.of(ctx).pop();
-                return;
-              }
-
-              Navigator.of(ctx).pop();
-              final success = await ref
-                  .read(shoppingListControllerProvider.notifier)
-                  .renameList(
-                    userId: _currentUserId,
-                    listId: list.id,
-                    newName: newName,
-                  );
-
-              if (success && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Đã cập nhật tên danh sách')),
-                );
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
+            ElevatedButton(
+              onPressed: () {
+                final trimmed = controller.text.trim();
+                Navigator.of(ctx).pop(trimmed);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+              ),
+              child: const Text('Lưu', style: TextStyle(color: Colors.white)),
             ),
-            child: const Text('Lưu', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
+          ],
+        ),
+      );
+
+      if (newName == null || newName.isEmpty || newName == list.name || !mounted) {
+        return;
+      }
+
+      final success = await ref
+          .read(shoppingListControllerProvider.notifier)
+          .renameList(
+            userId: _currentUserId,
+            listId: list.id,
+            newName: newName,
+          );
+
+      if (!mounted) return;
+      if (success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Đã cập nhật tên danh sách')),
+        );
+      } else {
+        final err = ref.read(shoppingListControllerProvider).error;
+        _showErrorSnackBar(context, err ?? 'Không thể đổi tên danh sách.');
+      }
+    } finally {
+      controller.dispose();
+    }
   }
 
   void _showDeleteConfirmDialog(BuildContext context, ShoppingList list) {
@@ -415,10 +447,14 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
                     listId: list.id,
                   );
 
-              if (success && mounted) {
+              if (!mounted) return;
+              if (success) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Đã xóa danh sách mua sắm')),
                 );
+              } else {
+                final err = ref.read(shoppingListControllerProvider).error;
+                _showErrorSnackBar(context, err ?? 'Không thể xóa danh sách.');
               }
             },
             style: ElevatedButton.styleFrom(
