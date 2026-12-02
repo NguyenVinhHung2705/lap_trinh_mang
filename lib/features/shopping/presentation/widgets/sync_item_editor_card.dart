@@ -171,7 +171,7 @@ class SyncItemEditorCard extends StatelessWidget {
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     key: ValueKey('${item.id}_${item.locationId}'),
-                    initialValue: item.locationId != null &&
+                    value: item.locationId != null &&
                             locations.any((l) => l.id == item.locationId)
                         ? item.locationId
                         : null,
