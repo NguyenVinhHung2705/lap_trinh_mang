@@ -24,6 +24,9 @@ class SyncItemEditorCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isReady = item.isReadyForSync;
+    final displayQty =
+        item.actualQuantity > 0 ? item.actualQuantity : item.plannedQuantity;
+    final step = displayQty < 1 ? 0.5 : 1.0;
 
     return Card(
       elevation: 0,
@@ -74,7 +77,7 @@ class SyncItemEditorCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        'Số lượng: ${item.actualQuantity > 0 ? item.actualQuantity : item.plannedQuantity} ${item.unitName}',
+                        'Số lượng: $displayQty ${item.unitName}',
                         style: const TextStyle(
                           fontSize: 13,
                           color: AppColors.textSecondary,
@@ -82,6 +85,34 @@ class SyncItemEditorCard extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
+                // Actual quantity stepper (SHP-UI-004)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Giảm số lượng thực mua',
+                      onPressed: displayQty > step
+                          ? () => onActualQuantityChanged(
+                                double.parse(
+                                  (displayQty - step).toStringAsFixed(2),
+                                ),
+                              )
+                          : null,
+                      icon: const Icon(Icons.remove_circle_outline, size: 22),
+                      color: AppColors.textSecondary,
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Tăng số lượng thực mua',
+                      onPressed: () => onActualQuantityChanged(
+                        double.parse((displayQty + step).toStringAsFixed(2)),
+                      ),
+                      icon: const Icon(Icons.add_circle_outline, size: 22),
+                      color: AppColors.primary,
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -139,7 +170,8 @@ class SyncItemEditorCard extends StatelessWidget {
                 // Location Dropdown
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    value: item.locationId != null &&
+                    key: ValueKey('${item.id}_${item.locationId}'),
+                    initialValue: item.locationId != null &&
                             locations.any((l) => l.id == item.locationId)
                         ? item.locationId
                         : null,

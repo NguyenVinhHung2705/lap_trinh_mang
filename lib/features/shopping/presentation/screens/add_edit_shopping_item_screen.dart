@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
-import '../../data/adapters/pantry_adapter.dart';
 import '../../data/models/shopping_item.dart';
 import '../providers/shopping_providers.dart';
 
@@ -33,10 +32,12 @@ class _AddEditShoppingItemScreenState
   late TextEditingController _noteController;
 
   String? _selectedFoodId;
+  String? _selectedCatalogFoodName;
   String? _selectedUnitId;
   String? _selectedUnitName;
   String? _selectedCategoryId;
   String? _selectedCategoryName;
+  bool _isSubmitting = false;
 
   bool get _isEditing => widget.editingItem != null;
 
@@ -51,6 +52,7 @@ class _AddEditShoppingItemScreenState
     _noteController = TextEditingController(text: item?.note ?? '');
 
     _selectedFoodId = item?.foodId;
+    _selectedCatalogFoodName = item?.foodName;
     _selectedUnitId = item?.unitId ?? 'kg';
     _selectedUnitName = item?.unitName ?? 'kg';
     _selectedCategoryId = item?.categoryId;
@@ -130,6 +132,7 @@ class _AddEditShoppingItemScreenState
                               onPressed: () {
                                 setState(() {
                                   _selectedFoodId = food.id;
+                                  _selectedCatalogFoodName = food.name;
                                   _foodNameController.text = food.name;
                                   _selectedCategoryId = food.categoryId;
                                   _selectedCategoryName = food.categoryName;
@@ -167,9 +170,11 @@ class _AddEditShoppingItemScreenState
                   return null;
                 },
                 onChanged: (val) {
-                  // If user manually changed name, ensure foodId is keyed
-                  if (_selectedFoodId == null || _selectedFoodId!.isEmpty) {
-                    _selectedFoodId = 'food_${val.trim().toLowerCase().replaceAll(' ', '_')}';
+                  // Reset catalog foodId if user manually changes the name (SHP-BUG-002)
+                  if (_selectedCatalogFoodName != null &&
+                      val.trim() != _selectedCatalogFoodName) {
+                    _selectedFoodId = null;
+                    _selectedCatalogFoodName = null;
                   }
                 },
               ),
@@ -210,41 +215,47 @@ class _AddEditShoppingItemScreenState
                   Expanded(
                     flex: 3,
                     child: unitsAsync.when(
-                      data: (units) => DropdownButtonFormField<String>(
-                        value: _selectedUnitId != null &&
-                                units.any((u) => u.id == _selectedUnitId)
-                            ? _selectedUnitId
-                            : units.first.id,
-                        decoration: InputDecoration(
-                          labelText: 'Đơn vị *',
-                          border: OutlineInputBorder(
-                            borderRadius:
-                                BorderRadius.circular(AppColors.radiusInput),
-                          ),
-                          filled: true,
-                          fillColor: AppColors.surface,
-                        ),
-                        items: units.map((u) {
-                          return DropdownMenuItem<String>(
-                            value: u.id,
-                            child: Text(
-                              '${u.name} (${u.symbol})',
-                              overflow: TextOverflow.ellipsis,
+                      data: (units) {
+                        if (units.isEmpty) {
+                          return const Text('Chưa có đơn vị');
+                        }
+                        final resolvedUnit = units.firstWhere(
+                          (u) => u.id == _selectedUnitId,
+                          orElse: () => units.first,
+                        );
+                        return DropdownButtonFormField<String>(
+                          initialValue: resolvedUnit.id,
+                          decoration: InputDecoration(
+                            labelText: 'Đơn vị *',
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(
+                                  AppColors.radiusInput),
                             ),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) {
-                            final unit = units.firstWhere((u) => u.id == val);
-                            setState(() {
-                              _selectedUnitId = unit.id;
-                              _selectedUnitName = unit.symbol.isNotEmpty
-                                  ? unit.symbol
-                                  : unit.name;
-                            });
-                          }
-                        },
-                      ),
+                            filled: true,
+                            fillColor: AppColors.surface,
+                          ),
+                          items: units.map((u) {
+                            return DropdownMenuItem<String>(
+                              value: u.id,
+                              child: Text(
+                                '${u.name} (${u.symbol})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              final unit = units.firstWhere((u) => u.id == val);
+                              setState(() {
+                                _selectedUnitId = unit.id;
+                                _selectedUnitName = unit.symbol.isNotEmpty
+                                    ? unit.symbol
+                                    : unit.name;
+                              });
+                            }
+                          },
+                        );
+                      },
                       loading: () => const CircularProgressIndicator(),
                       error: (_, __) => const Text('Lỗi tải đơn vị'),
                     ),
@@ -273,7 +284,7 @@ class _AddEditShoppingItemScreenState
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: _handleSubmit,
+                  onPressed: _isSubmitting ? null : _handleSubmit,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     padding: const EdgeInsets.symmetric(vertical: 16),
@@ -282,14 +293,23 @@ class _AddEditShoppingItemScreenState
                           BorderRadius.circular(AppColors.radiusInput),
                     ),
                   ),
-                  child: Text(
-                    _isEditing ? 'Lưu thay đổi' : 'Thêm vào danh sách',
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
+                  child: _isSubmitting
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Text(
+                          _isEditing ? 'Lưu thay đổi' : 'Thêm vào danh sách',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
                 ),
               ),
             ],
@@ -300,13 +320,16 @@ class _AddEditShoppingItemScreenState
   }
 
   Future<void> _handleSubmit() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_isSubmitting || !_formKey.currentState!.validate()) return;
+
+    setState(() => _isSubmitting = true);
 
     final foodName = _foodNameController.text.trim();
     final quantity = double.parse(_quantityController.text.trim());
     final note = _noteController.text.trim();
-    final foodId = _selectedFoodId ??
-        'food_${foodName.toLowerCase().replaceAll(' ', '_')}';
+    final foodId = (_selectedFoodId != null && _selectedFoodId!.isNotEmpty)
+        ? _selectedFoodId!
+        : 'food_${foodName.toLowerCase().replaceAll(RegExp(r'\s+'), '_')}';
     final unitId = _selectedUnitId ?? 'kg';
     final unitName = _selectedUnitName ?? 'kg';
 
@@ -318,6 +341,7 @@ class _AddEditShoppingItemScreenState
           unitId: unitId,
           unitName: unitName,
           note: note.isNotEmpty ? note : null,
+          clearNote: note.isEmpty,
         );
         await ref.read(shoppingRepositoryProvider).updateItem(
               userId: widget.userId,
@@ -358,6 +382,10 @@ class _AddEditShoppingItemScreenState
             backgroundColor: AppColors.statusDanger,
           ),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
       }
     }
   }

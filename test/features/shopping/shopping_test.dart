@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_food_life/features/shopping/data/adapters/pantry_adapter.dart';
 import 'package:smart_food_life/features/shopping/data/adapters/recipe_shortage_adapter.dart';
 import 'package:smart_food_life/features/shopping/data/models/food_shortage_item.dart';
-import 'package:smart_food_life/features/shopping/data/models/low_stock_suggestion.dart';
 import 'package:smart_food_life/features/shopping/data/models/shopping_item.dart';
 import 'package:smart_food_life/features/shopping/data/models/shopping_list.dart';
 import 'package:smart_food_life/features/shopping/data/shopping_repository.dart';
@@ -82,9 +81,8 @@ class MockPantrySyncWriter implements PantrySyncWriter {
   int callCount = 0;
 
   @override
-  Future<void> importBatchesInTransaction({
+  Future<void> importBatches({
     required String userId,
-    required dynamic transaction,
     required List<NewPantryBatchPayload> batches,
   }) async {
     callCount++;
@@ -362,6 +360,50 @@ void main() {
       expect(readyItem.isReadyForSync, isTrue);
       expect(readyItem.missingSyncFields, isEmpty);
     });
+
+    test('TC-SHP-01: ShoppingList & ShoppingItem map correctly with Supabase schema columns', () {
+      final list = ShoppingList.fromMap({
+        'user_id': 'uid_abc',
+        'ten': 'Đi chợ cuối tuần',
+        'trang_thai': 'OPEN',
+        'created_at': '2026-12-01T08:00:00.000Z',
+        'updated_at': '2026-12-01T09:00:00.000Z',
+      }, id: 'uuid-list-1');
+      expect(list.id, 'uuid-list-1');
+      expect(list.userId, 'uid_abc');
+      expect(list.name, 'Đi chợ cuối tuần');
+      expect(list.isOpen, isTrue);
+
+      final listRow = list.toSupabaseRow();
+      expect(listRow['user_id'], 'uid_abc');
+      expect(listRow['ten'], 'Đi chợ cuối tuần');
+
+      final item = ShoppingItem.fromMap({
+        'danh_sach_id': 'uuid-list-1',
+        'thuc_pham_id': 'food_milk',
+        'ten_thuc_pham': 'Sữa tươi',
+        'ma_don_vi': 'l',
+        'don_vi': 'Lít',
+        'so_luong_can': 2.0,
+        'so_luong_da_mua': 1.5,
+        'da_mua': true,
+        'da_dong_bo_kho': false,
+        'created_at': '2026-12-01T08:30:00.000Z',
+      }, id: 'uuid-item-1');
+      expect(item.listId, 'uuid-list-1');
+      expect(item.foodId, 'food_milk');
+      expect(item.unitName, 'Lít');
+      expect(item.plannedQuantity, 2.0);
+      expect(item.actualQuantity, 1.5);
+      expect(item.isBought, isTrue);
+
+      final itemRow = item.toSupabaseRow(userId: 'uid_abc');
+      expect(itemRow['user_id'], 'uid_abc');
+      expect(itemRow['danh_sach_id'], 'uuid-list-1');
+      expect(itemRow['thuc_pham_id'], 'food_milk');
+      expect(itemRow['so_luong_can'], 2.0);
+      expect(itemRow['don_vi'], 'Lít');
+    });
   });
 
   group('2. Business Rules & Test Cases (TC-M02-01 to TC-M02-10)', () {
@@ -635,31 +677,79 @@ void main() {
       expect(preview.incompleteItems.first.isReadyForSync, isFalse);
     });
 
-    test('TC-M02-07 & TC-M02-08: Chỉ nhập kho theo số lượng thực mua và chống đồng bộ lặp', () async {
-      final mockWriter = MockPantrySyncWriter();
+    test('TC-M02-07 & TC-M02-08: Chỉ nhập kho theo số lượng thực mua, partial sync và chống đồng bộ lặp', () async {
+      final list = await service.createList(
+        userId: 'mock_user_sync',
+        name: 'Đi siêu thị cuối tuần',
+      );
 
-      // Verify that when sync runs:
-      // - batch payload uses actualQuantity (not plannedQuantity)
-      // - repeat sync does not re-import already synced items
-      final payload = NewPantryBatchPayload(
+      // Item 1: Bought & Ready (actual 3.5 != planned 2.0)
+      final itemReady = await service.addItemManual(
+        userId: 'mock_user_sync',
+        listId: list.id,
         foodId: 'food_apple',
-        locationId: 'loc_fridge',
-        importDate: DateTime.now(),
+        foodName: 'Táo Envy',
+        unitId: 'kg',
+        unitName: 'kg',
+        plannedQuantity: 2.0,
+      );
+      await service.updateItemActualDetails(
+        userId: 'mock_user_sync',
+        listId: list.id,
+        itemId: itemReady.id,
+        actualQuantity: 3.5,
         expiryDate: DateTime.now().add(const Duration(days: 7)),
-        quantity: 3.5, // Actual quantity
-        shoppingItemId: 'item_1',
-        shoppingListName: 'List 1',
+        locationId: 'loc_fridge',
+        locationName: 'Ngăn mát',
       );
 
-      await mockWriter.importBatchesInTransaction(
-        userId: 'user_A',
-        transaction: null,
-        batches: [payload],
+      // Item 2: Bought but incomplete (missing expiryDate & locationId)
+      final itemIncomplete = await service.addItemManual(
+        userId: 'mock_user_sync',
+        listId: list.id,
+        foodId: 'food_milk',
+        foodName: 'Sữa tươi',
+        unitId: 'l',
+        unitName: 'L',
+        plannedQuantity: 1.0,
+      );
+      await service.toggleItemBought(
+        userId: 'mock_user_sync',
+        listId: list.id,
+        itemId: itemIncomplete.id,
+        isBought: true,
       );
 
-      expect(mockWriter.callCount, 1);
-      expect(mockWriter.writtenBatches.length, 1);
-      expect(mockWriter.writtenBatches.first.quantity, 3.5);
+      final importedBatches = <NewPantryBatchPayload>[];
+      final syncService = ShoppingSyncService(
+        shoppingRepository: repo,
+        onLocalPantryImport: (_, batches) async {
+          importedBatches.addAll(batches);
+        },
+      );
+
+      // 1st sync: only ready item is imported with actualQuantity = 3.5
+      final result1 = await syncService.completeAndSyncAtomic(
+        userId: 'mock_user_sync',
+        listId: list.id,
+      );
+
+      expect(result1.syncedCount, 1);
+      expect(result1.retainedCount, 1);
+      expect(result1.isListCompleted, isFalse);
+      expect(importedBatches.length, 1);
+      expect(importedBatches.first.quantity, 3.5);
+      expect(importedBatches.first.foodName, 'Táo Envy');
+      expect(importedBatches.first.locationName, 'Ngăn mát');
+
+      // 2nd sync (idempotency): already synced item must NOT be imported again
+      final result2 = await syncService.completeAndSyncAtomic(
+        userId: 'mock_user_sync',
+        listId: list.id,
+      );
+
+      expect(result2.syncedCount, 0);
+      expect(importedBatches.length, 1);
     });
 
     test('TC-M02-09: Giữ lại các mục chưa mua khi hoàn tất chuyến mua', () async {
@@ -723,6 +813,28 @@ void main() {
       // User B queries their own lists
       final userBLists = await repo.getShoppingLists(userId: 'user_B');
       expect(userBLists, isEmpty);
+    });
+
+    test('TC-SHP-08: Local/Mock ShoppingRepository stream emits updates reactively on mutation', () async {
+      final localRepo = ShoppingRepository();
+      const mockUid = 'mock_stream_user';
+
+      final emittedCounts = <int>[];
+      final sub = localRepo.watchShoppingLists(userId: mockUid).listen((lists) {
+        emittedCounts.add(lists.length);
+      });
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final initialCount = emittedCounts.last;
+
+      await localRepo.createShoppingList(
+        userId: mockUid,
+        name: 'Danh sách kiểm thử Stream',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(emittedCounts.last, initialCount + 1);
+      await sub.cancel();
     });
   });
 }

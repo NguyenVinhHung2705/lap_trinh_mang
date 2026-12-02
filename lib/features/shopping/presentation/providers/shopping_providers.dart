@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../pantry/presentation/providers/pantry_providers.dart';
 import '../../data/adapters/pantry_adapter.dart';
 import '../../data/adapters/recipe_shortage_adapter.dart';
 import '../../data/models/food_shortage_item.dart';
@@ -47,11 +48,26 @@ final shoppingSyncServiceProvider = Provider<ShoppingSyncService>((ref) {
   final repo = ref.watch(shoppingRepositoryProvider);
   final pantryReader = ref.watch(pantryReaderProvider);
   final pantryWriter = ref.watch(pantrySyncWriterProvider);
+  final pantryRepo = ref.watch(pantryRepositoryProvider);
 
   return ShoppingSyncService(
     shoppingRepository: repo,
     pantryReader: pantryReader,
     pantrySyncWriter: pantryWriter,
+    onLocalPantryImport: (userId, batches) async {
+      for (final b in batches) {
+        await pantryRepo.addFoodBatch(
+          userId: userId,
+          foodName: b.foodName,
+          categoryName: b.categoryName,
+          baseUnit: b.unitName,
+          locationName: b.locationName.isNotEmpty ? b.locationName : b.locationId,
+          quantity: b.quantity,
+          expiryDate: b.expiryDate,
+          note: 'Nhập kho từ danh sách mua sắm: ${b.shoppingListName}',
+        );
+      }
+    },
   );
 });
 
@@ -92,6 +108,13 @@ final measurementUnitsProvider =
     FutureProvider<List<MeasurementUnitInfo>>((ref) {
   final reader = ref.watch(pantryReaderProvider);
   return reader.getUnits();
+});
+
+/// Fetches accessible recipes for shortage import dropdown (MOD-02-03).
+final availableRecipesForShortageProvider =
+    FutureProvider.family<List<Map<String, dynamic>>, String>((ref, userId) {
+  final reader = ref.watch(recipeShortageReaderProvider);
+  return reader.getRecipesWithShortages(userId);
 });
 
 // ---------------------------------------------------------------------------
@@ -164,102 +187,6 @@ final shoppingListControllerProvider =
     StateNotifierProvider<ShoppingListController, AsyncValue<void>>((ref) {
   final service = ref.watch(shoppingServiceProvider);
   return ShoppingListController(service);
-});
-
-/// Controller for shopping mode (MOD-02-05 & MOD-02-06).
-class ShoppingModeState {
-  const ShoppingModeState({
-    this.selectedCategory = 'Tất cả',
-    this.searchQuery = '',
-    this.isLoading = false,
-    this.errorMessage,
-  });
-
-  final String selectedCategory;
-  final String searchQuery;
-  final bool isLoading;
-  final String? errorMessage;
-
-  ShoppingModeState copyWith({
-    String? selectedCategory,
-    String? searchQuery,
-    bool? isLoading,
-    String? errorMessage,
-    bool clearError = false,
-  }) {
-    return ShoppingModeState(
-      selectedCategory: selectedCategory ?? this.selectedCategory,
-      searchQuery: searchQuery ?? this.searchQuery,
-      isLoading: isLoading ?? this.isLoading,
-      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-    );
-  }
-}
-
-class ShoppingModeController extends StateNotifier<ShoppingModeState> {
-  ShoppingModeController(this._service) : super(const ShoppingModeState());
-
-  final ShoppingService _service;
-
-  void selectCategory(String category) {
-    state = state.copyWith(selectedCategory: category);
-  }
-
-  void updateSearch(String query) {
-    state = state.copyWith(searchQuery: query);
-  }
-
-  Future<bool> toggleBought({
-    required String userId,
-    required String listId,
-    required String itemId,
-    required bool isBought,
-  }) async {
-    try {
-      await _service.toggleItemBought(
-        userId: userId,
-        listId: listId,
-        itemId: itemId,
-        isBought: isBought,
-      );
-      return true;
-    } catch (e) {
-      state = state.copyWith(errorMessage: e.toString());
-      return false;
-    }
-  }
-
-  Future<bool> updateActualQuantity({
-    required String userId,
-    required String listId,
-    required String itemId,
-    required double actualQuantity,
-    required DateTime expiryDate,
-    required String locationId,
-    required String locationName,
-  }) async {
-    try {
-      await _service.updateItemActualDetails(
-        userId: userId,
-        listId: listId,
-        itemId: itemId,
-        actualQuantity: actualQuantity,
-        expiryDate: expiryDate,
-        locationId: locationId,
-        locationName: locationName,
-      );
-      return true;
-    } catch (e) {
-      state = state.copyWith(errorMessage: e.toString());
-      return false;
-    }
-  }
-}
-
-final shoppingModeControllerProvider =
-    StateNotifierProvider<ShoppingModeController, ShoppingModeState>((ref) {
-  final service = ref.watch(shoppingServiceProvider);
-  return ShoppingModeController(service);
 });
 
 /// Controller for suggestions (MOD-02-03 Recipe Shortages & MOD-02-04 Low Stock).
