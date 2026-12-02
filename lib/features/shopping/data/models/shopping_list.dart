@@ -95,7 +95,7 @@ class ShoppingList {
   /// Whether all items have been bought and synced to pantry.
   bool get isFullySynced => totalItems > 0 && syncedItems >= totalItems;
 
-  /// Serializes to a Firestore-compatible map matching `schema.sql`.
+  /// Serializes to a canonical map matching `schema.sql`.
   Map<String, Object?> toMap() {
     return {
       'ma_tai_khoan': userId,
@@ -110,13 +110,30 @@ class ShoppingList {
     };
   }
 
-  /// Deserializes a Firestore map into [ShoppingList].
-  factory ShoppingList.fromMap(Map<String, Object?> map, {required String id}) {
-    final rawUserId = map['ma_tai_khoan'] as String?;
-    final rawName = map['ten_danh_sach'] as String?;
-    final rawStatus = map['trang_thai'] as String?;
+  /// Serializes to Supabase PostgreSQL `danh_sach_mua` columns.
+  Map<String, Object?> toSupabaseRow() {
+    return {
+      'user_id': userId,
+      'ten': name.trim(),
+      'ghi_chu': note?.trim(),
+      'trang_thai': status.value,
+      'ngay_hoan_tat': completedAt?.toUtc().toIso8601String(),
+      'so_luong_muc': totalItems,
+      'so_luong_da_mua_count': boughtItems,
+      'so_luong_da_dong_bo_count': syncedItems,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
+  }
 
-    if (rawUserId == null || rawName == null || rawStatus == null) {
+  /// Deserializes a Supabase or canonical map into [ShoppingList].
+  factory ShoppingList.fromMap(Map<String, Object?> map, {required String id}) {
+    final rawUserId =
+        (map['user_id'] ?? map['ma_tai_khoan']) as String?;
+    final rawName =
+        (map['ten'] ?? map['ten_danh_sach']) as String?;
+    final rawStatus = (map['trang_thai'] as String?) ?? 'OPEN';
+
+    if (rawUserId == null || rawName == null) {
       throw FormatException('Missing required fields in ShoppingList map for id=$id');
     }
 
@@ -124,7 +141,8 @@ class ShoppingList {
       id: id,
       userId: rawUserId,
       name: rawName,
-      createdAt: _parseDateTime(map['ngay_tao']) ?? DateTime.now(),
+      createdAt:
+          _parseDateTime(map['created_at'] ?? map['ngay_tao']) ?? DateTime.now(),
       status: ShoppingListStatus.fromValue(rawStatus),
       completedAt: _parseDateTime(map['ngay_hoan_tat']),
       note: map['ghi_chu'] as String?,

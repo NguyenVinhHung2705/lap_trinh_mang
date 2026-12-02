@@ -376,32 +376,34 @@ class ShoppingService {
   // MOD-02-06 & MOD-02-07: SỐ LƯỢNG THỰC MUA, HẠN DÙNG VÀ VỊ TRÍ (FR-14, FR-15)
   // ---------------------------------------------------------------------------
 
-  /// Updates actual purchased quantity, expiry date, and storage location.
+  /// Updates actual purchased quantity, and optionally expiry date / storage location.
   Future<ShoppingItem> updateItemActualDetails({
     required String userId,
     required String listId,
     required String itemId,
     required double actualQuantity,
-    required DateTime expiryDate,
-    required String locationId,
-    required String locationName,
+    DateTime? expiryDate,
+    String? locationId,
+    String? locationName,
   }) {
-    if (actualQuantity <= 0) {
+    if (actualQuantity <= 0 || actualQuantity.isNaN || actualQuantity.isInfinite) {
       throw const ShoppingException('Số lượng thực mua phải lớn hơn 0.');
     }
-    final today = DateTime.now();
-    final todayMidnight = DateTime(today.year, today.month, today.day);
-    final expMidnight = DateTime(
-      expiryDate.year,
-      expiryDate.month,
-      expiryDate.day,
-    );
+    if (expiryDate != null) {
+      final today = DateTime.now();
+      final todayMidnight = DateTime(today.year, today.month, today.day);
+      final expMidnight = DateTime(
+        expiryDate.year,
+        expiryDate.month,
+        expiryDate.day,
+      );
 
-    if (expMidnight.isBefore(todayMidnight)) {
-      throw const ShoppingException('Hạn sử dụng không thể trước ngày hiện tại.');
+      if (expMidnight.isBefore(todayMidnight)) {
+        throw const ShoppingException('Hạn sử dụng không thể trước ngày hiện tại.');
+      }
     }
 
-    if (locationId.trim().isEmpty) {
+    if (locationId != null && locationId.trim().isEmpty) {
       throw const ShoppingException('Vị trí lưu trữ không được để trống.');
     }
 

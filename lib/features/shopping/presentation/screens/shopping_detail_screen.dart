@@ -55,6 +55,8 @@ class _ShoppingDetailScreenState extends ConsumerState<ShoppingDetailScreen> {
       ),
     );
 
+    final isCompleted = parentList?.isCompleted ?? false;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -69,37 +71,40 @@ class _ShoppingDetailScreenState extends ConsumerState<ShoppingDetailScreen> {
         backgroundColor: AppColors.surface,
         elevation: 0,
         iconTheme: const IconThemeData(color: AppColors.textPrimary),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.flash_on_outlined, color: AppColors.primary),
-            tooltip: 'Gợi ý sắp hết',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => LowStockSuggestionsScreen(
-                    userId: widget.userId,
-                    listId: widget.listId,
-                  ),
+        actions: isCompleted
+            ? const []
+            : [
+                IconButton(
+                  icon: const Icon(Icons.flash_on_outlined,
+                      color: AppColors.primary),
+                  tooltip: 'Gợi ý sắp hết',
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => LowStockSuggestionsScreen(
+                          userId: widget.userId,
+                          listId: widget.listId,
+                        ),
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.restaurant_menu_outlined,
-                color: AppColors.primary),
-            tooltip: 'Thiếu từ công thức',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => RecipeShortageImportScreen(
-                    userId: widget.userId,
-                    listId: widget.listId,
-                  ),
+                IconButton(
+                  icon: const Icon(Icons.restaurant_menu_outlined,
+                      color: AppColors.primary),
+                  tooltip: 'Thiếu từ công thức',
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => RecipeShortageImportScreen(
+                          userId: widget.userId,
+                          listId: widget.listId,
+                        ),
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
-        ],
+              ],
       ),
       body: itemsAsync.when(
         data: (items) => _buildContent(context, parentList, items),
@@ -116,10 +121,12 @@ class _ShoppingDetailScreenState extends ConsumerState<ShoppingDetailScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: itemsAsync.maybeWhen(
-        data: (items) => _buildBottomBar(context, items),
-        orElse: () => const SizedBox.shrink(),
-      ),
+      bottomNavigationBar: isCompleted
+          ? null
+          : itemsAsync.maybeWhen(
+              data: (items) => _buildBottomBar(context, items),
+              orElse: () => const SizedBox.shrink(),
+            ),
     );
   }
 
@@ -152,45 +159,73 @@ class _ShoppingDetailScreenState extends ConsumerState<ShoppingDetailScreen> {
                   syncedCount: syncedCount,
                 ),
                 const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _buildShortcutPill(
-                      icon: Icons.add,
-                      label: 'Thêm mục',
-                      onTap: () => _openAddEditItemScreen(context),
+                if (list?.isCompleted ?? false)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryTint,
+                      borderRadius: BorderRadius.circular(AppColors.radiusBadge),
                     ),
-                    _buildShortcutPill(
-                      icon: Icons.receipt_long_outlined,
-                      label: 'Từ công thức',
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => RecipeShortageImportScreen(
-                              userId: widget.userId,
-                              listId: widget.listId,
+                    child: const Row(
+                      children: [
+                        Icon(Icons.check_circle_outline,
+                            size: 18, color: AppColors.primaryDark),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Danh sách đã hoàn tất (Chỉ xem)',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primaryDark,
                             ),
                           ),
-                        );
-                      },
+                        ),
+                      ],
                     ),
-                    _buildShortcutPill(
-                      icon: Icons.trending_down_outlined,
-                      label: 'Gợi ý sắp hết',
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => LowStockSuggestionsScreen(
-                              userId: widget.userId,
-                              listId: widget.listId,
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _buildShortcutPill(
+                        icon: Icons.add,
+                        label: 'Thêm mục',
+                        onTap: () => _openAddEditItemScreen(context),
+                      ),
+                      _buildShortcutPill(
+                        icon: Icons.receipt_long_outlined,
+                        label: 'Từ công thức',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => RecipeShortageImportScreen(
+                                userId: widget.userId,
+                                listId: widget.listId,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ),
+                          );
+                        },
+                      ),
+                      _buildShortcutPill(
+                        icon: Icons.trending_down_outlined,
+                        label: 'Gợi ý sắp hết',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => LowStockSuggestionsScreen(
+                                userId: widget.userId,
+                                listId: widget.listId,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -257,17 +292,34 @@ class _ShoppingDetailScreenState extends ConsumerState<ShoppingDetailScreen> {
                   final item = items[index];
                   return ShoppingItemTile(
                     item: item,
-                    onToggleBought: (isBought) {
-                      ref.read(shoppingServiceProvider).toggleItemBought(
-                            userId: widget.userId,
-                            listId: widget.listId,
-                            itemId: item.id,
-                            isBought: isBought,
-                          );
-                    },
-                    onEdit: () =>
-                        _openAddEditItemScreen(context, item: item),
-                    onDelete: () => _confirmDeleteItem(context, item),
+                    onToggleBought: (list?.isCompleted ?? false)
+                        ? null
+                        : (isBought) async {
+                            try {
+                              await ref
+                                  .read(shoppingServiceProvider)
+                                  .toggleItemBought(
+                                    userId: widget.userId,
+                                    listId: widget.listId,
+                                    itemId: item.id,
+                                    isBought: isBought,
+                                  );
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Lỗi cập nhật trạng thái: $e'),
+                                  backgroundColor: AppColors.statusDanger,
+                                ),
+                              );
+                            }
+                          },
+                    onEdit: (list?.isCompleted ?? false)
+                        ? null
+                        : () => _openAddEditItemScreen(context, item: item),
+                    onDelete: (list?.isCompleted ?? false)
+                        ? null
+                        : () => _confirmDeleteItem(context, item),
                   );
                 },
                 childCount: items.length,
@@ -424,11 +476,21 @@ class _ShoppingDetailScreenState extends ConsumerState<ShoppingDetailScreen> {
           ElevatedButton(
             onPressed: () async {
               Navigator.of(ctx).pop();
-              await ref.read(shoppingRepositoryProvider).removeItem(
-                    userId: widget.userId,
-                    listId: widget.listId,
-                    itemId: item.id,
-                  );
+              try {
+                await ref.read(shoppingRepositoryProvider).removeItem(
+                      userId: widget.userId,
+                      listId: widget.listId,
+                      itemId: item.id,
+                    );
+              } catch (e) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Lỗi xóa mục: $e'),
+                    backgroundColor: AppColors.statusDanger,
+                  ),
+                );
+              }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.statusDanger,
