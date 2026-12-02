@@ -425,12 +425,31 @@ class RecipeRepository {
     return persistedRecipe;
   }
 
+  /// Clears in-memory store and re-populates initial mock datasets.
+  static void resetMemoryCache() {
+    _memoryRecipes.clear();
+    _memoryRecipes.addAll(RecipeMockData.initialRecipes);
+    _memoryIngredients.clear();
+    _memoryIngredients.addAll(
+      RecipeMockData.initialIngredients.map((k, v) => MapEntry(k, List<RecipeIngredient>.from(v))),
+    );
+    _memorySavedIds.clear();
+  }
+
   /// 6. updateRecipe: Updates an existing recipe and synchronizes ingredients.
   Future<void> updateRecipe({
     required String userId,
     required Recipe recipe,
     required List<RecipeIngredient> ingredients,
   }) async {
+    final existing = await getRecipeById(recipe.id);
+    if (existing == null) {
+      throw const RecipeNotFoundException();
+    }
+    if (existing.source == RecipeSource.system || !existing.isAuthor(userId)) {
+      throw const RecipePermissionDeniedException('Bạn không có quyền chỉnh sửa công thức hệ thống hoặc công thức của người khác.');
+    }
+
     final idx = _memoryRecipes.indexWhere((r) => r.id == recipe.id);
     if (idx != -1) {
       _memoryRecipes[idx] = recipe;
@@ -439,20 +458,13 @@ class RecipeRepository {
 
     if (_isMockUser(userId) || !_isValidUuid(recipe.id)) return;
 
-    final existing = await getRecipeById(recipe.id);
-    if (existing == null) {
-      throw const RecipeNotFoundException();
-    }
-    if (!existing.isAuthor(userId)) {
-      throw const RecipePermissionDeniedException();
-    }
-
     try {
       // Update the recipe row
       await _supabase
           .from('cong_thuc')
           .update(recipeToRow(recipe))
-          .eq('id', recipe.id);
+          .eq('id', recipe.id)
+          .eq('ma_tac_gia', userId);
 
       // Delete old ingredients
       await _supabase
@@ -476,18 +488,18 @@ class RecipeRepository {
     required String userId,
     required String recipeId,
   }) async {
-    _memoryRecipes.removeWhere((r) => r.id == recipeId);
-    _memoryIngredients.remove(recipeId);
-
-    if (_isMockUser(userId) || !_isValidUuid(recipeId)) return;
-
     final existing = await getRecipeById(recipeId);
     if (existing == null) {
       throw const RecipeNotFoundException();
     }
-    if (!existing.isAuthor(userId)) {
-      throw const RecipePermissionDeniedException();
+    if (existing.source == RecipeSource.system || !existing.isAuthor(userId)) {
+      throw const RecipePermissionDeniedException('Bạn không có quyền xóa công thức hệ thống hoặc công thức của người khác.');
     }
+
+    _memoryRecipes.removeWhere((r) => r.id == recipeId);
+    _memoryIngredients.remove(recipeId);
+
+    if (_isMockUser(userId) || !_isValidUuid(recipeId)) return;
 
     try {
       // Delete ingredients first
@@ -500,7 +512,8 @@ class RecipeRepository {
       await _supabase
           .from('cong_thuc')
           .delete()
-          .eq('id', recipeId);
+          .eq('id', recipeId)
+          .eq('ma_tac_gia', userId);
     } catch (_) {
       // Offline fallback
     }

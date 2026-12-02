@@ -1,7 +1,11 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:smart_food_life/features/meal_plan/data/models/meal.dart';
+import '../../data/models/recipe.dart';
+import '../../domain/recipe_service.dart';
 import '../providers/recipe_detail_provider.dart';
 import '../providers/recipe_list_provider.dart';
 import '../widgets/ingredient_scaling_view.dart';
@@ -321,12 +325,249 @@ class RecipeDetailScreen extends ConsumerWidget {
                           ),
                         ),
                       ),
+                      const SizedBox(height: 24),
+
+                      // Action Buttons (MOD-03-08 & MOD-03-09 Integration)
+                      const Text(
+                        'Thao tác kết nối',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                side: const BorderSide(color: primary),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.shopping_cart_outlined, color: primary, size: 20),
+                              label: const Text(
+                                'Thêm vào Mua sắm',
+                                style: TextStyle(color: primary, fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              onPressed: () => _addShortageToShoppingList(
+                                context,
+                                userId,
+                                detailData.scaledIngredients,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                backgroundColor: primary,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.calendar_today_outlined, color: Colors.white, size: 20),
+                              label: const Text(
+                                'Thêm vào Kế hoạch',
+                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              onPressed: () => _showAddToMealPlanBottomSheet(
+                                context,
+                                userId,
+                                recipe,
+                                targetServings,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                       const SizedBox(height: 32),
                     ],
                   ),
                 ),
               ),
             ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _addShortageToShoppingList(
+    BuildContext context,
+    String userId,
+    List<ScaledIngredient> ingredients,
+  ) async {
+    try {
+      final supabase = Supabase.instance.client;
+      final lists = await supabase
+          .from('danh_sach_mua')
+          .select()
+          .eq('user_id', userId)
+          .eq('trang_thai', 'OPEN')
+          .limit(1);
+
+      String listId;
+      if (lists.isNotEmpty) {
+        listId = lists.first['id'] as String;
+      } else {
+        final newMap = await supabase
+            .from('danh_sach_mua')
+            .insert({
+              'user_id': userId,
+              'ten': 'Danh sách mua sắm từ Công thức',
+              'trang_thai': 'OPEN',
+            })
+            .select()
+            .single();
+        listId = newMap['id'] as String;
+      }
+
+      int count = 0;
+      for (final ing in ingredients) {
+        await supabase.from('chi_tiet_mua').insert({
+          'danh_sach_id': listId,
+          'user_id': userId,
+          'thuc_pham_id': ing.foodId,
+          'ten_thuc_pham': ing.foodName,
+          'so_luong_can': ing.scaledQuantity,
+          'don_vi': ing.unitSymbol,
+          'da_mua': false,
+        });
+        count++;
+      }
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: primary,
+            content: Text('Đã thêm $count nguyên liệu vào Danh sách mua sắm'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi thêm vào mua sắm: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _showAddToMealPlanBottomSheet(
+    BuildContext context,
+    String userId,
+    Recipe recipe,
+    double servings,
+  ) async {
+    DateTime selectedDate = DateTime.now();
+    String selectedSlot = 'DINNER';
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setState) {
+          return Container(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Thêm món vào Kế hoạch bữa ăn',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: textPrimary),
+                ),
+                const SizedBox(height: 16),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(recipe.name),
+                  subtitle: Text('${servings.toStringAsFixed(servings == servings.roundToDouble() ? 0 : 1)} khẩu phần'),
+                  leading: const Icon(Icons.restaurant_menu, color: primary),
+                ),
+                const SizedBox(height: 12),
+                const Text('Chọn khung bữa', style: TextStyle(fontWeight: FontWeight.bold, color: textPrimary)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Sáng'),
+                      selected: selectedSlot == 'BREAKFAST',
+                      onSelected: (_) => setState(() => selectedSlot = 'BREAKFAST'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Trưa'),
+                      selected: selectedSlot == 'LUNCH',
+                      onSelected: (_) => setState(() => selectedSlot = 'LUNCH'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Tối'),
+                      selected: selectedSlot == 'DINNER',
+                      onSelected: (_) => setState(() => selectedSlot = 'DINNER'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Phụ'),
+                      selected: selectedSlot == 'SNACK',
+                      onSelected: (_) => setState(() => selectedSlot = 'SNACK'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: primary),
+                    onPressed: () async {
+                      try {
+                        final supabase = Supabase.instance.client;
+                        final dateStr = Meal.formatLocalDate(selectedDate);
+                        final mealId = '${userId}_${dateStr}_$selectedSlot';
+
+                        await supabase.from('meals').upsert({
+                          'id': mealId,
+                          'user_id': userId,
+                          'ngay_an': dateStr,
+                          'buoi': selectedSlot,
+                          'trang_thai': 'PLANNED',
+                        });
+
+                        await supabase.from('meal_items').insert({
+                          'id': 'item_${DateTime.now().microsecondsSinceEpoch}',
+                          'meal_id': mealId,
+                          'loai': 'RECIPE',
+                          'tham_chieu_id': recipe.id,
+                          'ten': recipe.name,
+                          'so_luong': servings,
+                        });
+
+                        if (context.mounted) {
+                          Navigator.of(context).pop();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              backgroundColor: primary,
+                              content: Text('Đã thêm công thức vào Kế hoạch bữa ăn thành công!'),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Lỗi thêm vào kế hoạch: $e')),
+                          );
+                        }
+                      }
+                    },
+                    child: const Text('Xác nhận thêm', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
           );
         },
       ),

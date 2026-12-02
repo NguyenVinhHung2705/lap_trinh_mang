@@ -70,6 +70,42 @@ class RecipeDetailData {
   final bool isSaved;
 }
 
+/// DTO representing stock availability status for a single recipe ingredient.
+class IngredientStockStatus {
+  const IngredientStockStatus({
+    required this.foodId,
+    required this.foodName,
+    required this.unitSymbol,
+    required this.requiredQuantity,
+    required this.availableQuantity,
+  });
+
+  final String foodId;
+  final String foodName;
+  final String unitSymbol;
+  final double requiredQuantity;
+  final double availableQuantity;
+
+  bool get isSufficient => availableQuantity >= requiredQuantity;
+  double get shortageQuantity => isSufficient ? 0 : requiredQuantity - availableQuantity;
+}
+
+/// DTO representing overall stock match for a recipe against current pantry stock.
+class RecipeStockMatchData {
+  const RecipeStockMatchData({
+    required this.recipe,
+    required this.ingredientStatuses,
+  });
+
+  final Recipe recipe;
+  final List<IngredientStockStatus> ingredientStatuses;
+
+  int get totalCount => ingredientStatuses.length;
+  int get sufficientCount => ingredientStatuses.where((s) => s.isSufficient).length;
+  bool get isFullySufficient => totalCount > 0 && sufficientCount == totalCount;
+  double get matchPercentage => totalCount == 0 ? 0 : (sufficientCount / totalCount) * 100;
+}
+
 /// Domain service for recipe management operations (`MOD-03`).
 class RecipeService {
   RecipeService({
@@ -141,6 +177,33 @@ class RecipeService {
       scaledIngredients: scaled,
       targetServings: servings,
       isSaved: savedIds.contains(recipeId),
+    );
+  }
+
+  /// Compares required scaled ingredient quantities against user's current pantry stock.
+  RecipeStockMatchData matchRecipeStock({
+    required Recipe recipe,
+    required List<ScaledIngredient> scaledIngredients,
+    required Map<String, double> pantryStockMap,
+  }) {
+    final statuses = scaledIngredients.map((ing) {
+      final keyById = ing.foodId.trim().toLowerCase();
+      final keyByName = ing.foodName.trim().toLowerCase();
+
+      final available = pantryStockMap[keyById] ?? pantryStockMap[keyByName] ?? 0.0;
+
+      return IngredientStockStatus(
+        foodId: ing.foodId,
+        foodName: ing.foodName,
+        unitSymbol: ing.unitSymbol,
+        requiredQuantity: ing.scaledQuantity,
+        availableQuantity: available,
+      );
+    }).toList();
+
+    return RecipeStockMatchData(
+      recipe: recipe,
+      ingredientStatuses: statuses,
     );
   }
 

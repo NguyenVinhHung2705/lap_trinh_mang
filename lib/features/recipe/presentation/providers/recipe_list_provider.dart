@@ -1,9 +1,11 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:smart_food_life/features/auth/presentation/providers/auth_providers.dart' show currentUserIdProvider;
 
 import '../../data/models/recipe.dart';
 import '../../data/recipe_repository.dart';
 import '../../domain/recipe_service.dart';
+
+export 'package:smart_food_life/features/auth/presentation/providers/auth_providers.dart' show currentUserIdProvider;
 
 /// Provider for [RecipeRepository]. Override in tests.
 final recipeRepositoryProvider = Provider<RecipeRepository>((ref) {
@@ -14,16 +16,6 @@ final recipeRepositoryProvider = Provider<RecipeRepository>((ref) {
 final recipeServiceProvider = Provider<RecipeService>((ref) {
   final repo = ref.watch(recipeRepositoryProvider);
   return RecipeService(recipeRepository: repo);
-});
-
-/// Current active user UID from Firebase Auth.
-final currentUserIdProvider = Provider<String>((ref) {
-  try {
-    final authUser = FirebaseAuth.instance.currentUser;
-    return authUser?.uid ?? 'guest_user';
-  } catch (_) {
-    return 'guest_user';
-  }
 });
 
 /// State provider for search query text filter.
