@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/models/recipe.dart';
 import '../../data/models/recipe_ingredient.dart';
 import '../providers/recipe_detail_provider.dart';

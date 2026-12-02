@@ -5,7 +5,6 @@ import '../../../../shared/theme/app_colors.dart';
 import '../providers/auth_providers.dart';
 import '../widgets/auth_scaffold.dart';
 import 'forgot_password_screen.dart';
-import 'auth_gate_screen.dart';
 import 'sign_up_screen.dart';
 
 class SignInScreen extends ConsumerStatefulWidget {
@@ -38,10 +37,8 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
             password: _passwordController.text,
           );
       if (mounted) {
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute<void>(builder: (_) => const AuthGateScreen()),
-          (_) => false,
-        );
+        ref.read(isLocalModeProvider.notifier).state = false;
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     } catch (error) {
       if (mounted) showAuthMessage(context, error.toString());

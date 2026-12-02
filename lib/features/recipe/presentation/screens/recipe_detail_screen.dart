@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../providers/recipe_detail_provider.dart';
 import '../providers/recipe_list_provider.dart';
 import '../widgets/ingredient_scaling_view.dart';

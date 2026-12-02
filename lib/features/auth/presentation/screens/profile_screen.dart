@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
 import '../providers/auth_providers.dart';
+import '../providers/auth_session_manager.dart';
 import '../widgets/auth_scaffold.dart';
 import 'change_password_screen.dart';
 import 'edit_profile_screen.dart';
@@ -126,6 +127,17 @@ class ProfileScreen extends ConsumerWidget {
 
     final profile = ref.watch(userProfileProvider(user.uid));
 
+    Future<void> handleSignOut() async {
+      try {
+        await signOutAndResetSession(ref);
+        if (context.mounted) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
+      } catch (error) {
+        if (context.mounted) showAuthMessage(context, error.toString());
+      }
+    }
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -135,18 +147,7 @@ class ProfileScreen extends ConsumerWidget {
         actions: [
           IconButton(
             tooltip: 'Đăng xuất',
-            onPressed: () async {
-              try {
-                await ref.read(authRepositoryProvider).signOut();
-                ref.read(isLocalModeProvider.notifier).state = false;
-                ref.invalidate(authStateProvider);
-                if (context.mounted) {
-                  Navigator.of(context).popUntil((route) => route.isFirst);
-                }
-              } catch (error) {
-                if (context.mounted) showAuthMessage(context, error.toString());
-              }
-            },
+            onPressed: handleSignOut,
             icon: const Icon(Icons.logout),
           ),
         ],
@@ -275,10 +276,7 @@ class ProfileScreen extends ConsumerWidget {
                 icon: Icons.logout,
                 title: 'Đăng xuất',
                 subtitle: 'Đăng xuất tài khoản trên thiết bị này',
-                onTap: () async {
-                  await ref.read(authRepositoryProvider).signOut();
-                  ref.invalidate(authStateProvider);
-                },
+                onTap: handleSignOut,
               ),
             ],
           );

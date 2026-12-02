@@ -1,6 +1,6 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/meal_repository.dart';
 import '../../data/models/meal.dart';
 
@@ -102,18 +102,6 @@ class MealCalendarController extends Notifier<MealCalendarState> {
 /// Provides the shared [MealRepository] instance.
 final mealRepositoryProvider = Provider<MealRepository>((ref) {
   return MealRepository();
-});
-
-/// Provides the authenticated user's UID from Firebase Auth (`MOD-05` contract).
-/// Falls back to 'guest_demo' when offline or unauthenticated for full demo interactivity.
-final currentUserIdProvider = Provider<String?>((ref) {
-  try {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null && uid.isNotEmpty) {
-      return uid;
-    }
-  } catch (_) {}
-  return 'guest_demo';
 });
 
 /// Controller provider for [MealCalendarState].

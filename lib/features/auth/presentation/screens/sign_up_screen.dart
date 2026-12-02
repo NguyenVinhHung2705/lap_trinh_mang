@@ -4,8 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../shared/theme/app_colors.dart';
 import '../providers/auth_providers.dart';
 import '../widgets/auth_scaffold.dart';
-import 'auth_gate_screen.dart';
-import 'verify_email_screen.dart';
 
 class SignUpScreen extends ConsumerStatefulWidget {
   const SignUpScreen({super.key});
@@ -42,11 +40,9 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
             displayName: _nameController.text,
           );
       if (mounted) {
+        ref.read(isLocalModeProvider.notifier).state = false;
         showAuthMessage(context, 'Đăng ký tài khoản thành công!');
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute<void>(builder: (_) => const AuthGateScreen()),
-          (_) => false,
-        );
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     } catch (error) {
       if (mounted) showAuthMessage(context, error.toString());

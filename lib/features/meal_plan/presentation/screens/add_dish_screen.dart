@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/meal_repository.dart';
 import '../../data/models/meal.dart';
 import '../../domain/meal_service.dart';

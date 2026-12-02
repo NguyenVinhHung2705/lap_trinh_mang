@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,8 +5,7 @@ import '../../../../shared/theme/app_colors.dart';
 import '../../../auth/auth_module.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../meal_plan/data/models/meal.dart';
-import '../../../meal_plan/presentation/providers/meal_calendar_provider.dart'
-    hide currentUserIdProvider;
+import '../../../meal_plan/presentation/providers/meal_calendar_provider.dart';
 import '../../../pantry/data/models/food_batch.dart';
 import '../../../pantry/presentation/providers/pantry_providers.dart';
 import '../../../pantry/presentation/screens/add_batch_screen.dart';

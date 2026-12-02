@@ -3,8 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
 import '../providers/auth_providers.dart';
+import '../providers/auth_session_manager.dart';
 import '../widgets/auth_scaffold.dart';
-import 'auth_gate_screen.dart';
 
 class VerifyEmailScreen extends ConsumerStatefulWidget {
   const VerifyEmailScreen({super.key});
@@ -36,10 +36,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
       if (!mounted) return;
       if (verified) {
         ref.invalidate(authStateProvider);
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute<void>(builder: (_) => const AuthGateScreen()),
-          (_) => false,
-        );
+        Navigator.of(context).popUntil((route) => route.isFirst);
       } else {
         showAuthMessage(
             context, 'Email chưa được xác thực. Hãy kiểm tra hộp thư đến.');
@@ -52,13 +49,13 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   }
 
   Future<void> _signOut() async {
-    await ref.read(authRepositoryProvider).signOut();
-    if (mounted) {
-      ref.invalidate(authStateProvider);
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute<void>(builder: (_) => const AuthGateScreen()),
-        (_) => false,
-      );
+    try {
+      await signOutAndResetSession(ref);
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (error) {
+      if (mounted) showAuthMessage(context, error.toString());
     }
   }
 

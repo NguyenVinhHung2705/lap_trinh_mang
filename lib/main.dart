@@ -12,7 +12,7 @@ import 'features/shopping/shopping_module.dart';
 import 'features/recipe/recipe_module.dart';
 import 'features/meal_plan/meal_plan_module.dart';
 import 'features/auth/presentation/providers/auth_providers.dart';
-import 'features/auth/presentation/screens/sign_in_screen.dart';
+import 'features/auth/presentation/screens/auth_gate_screen.dart';
 import 'shared/theme/app_colors.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -36,7 +36,7 @@ class SmartFoodLifeApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isLocalMode = ref.watch(isLocalModeProvider);
-    final authState = ref.watch(authStateProvider);
+    final userId = ref.watch(currentUserIdProvider);
 
     return MaterialApp(
       title: 'Smart Food Life',
@@ -79,21 +79,10 @@ class SmartFoodLifeApp extends ConsumerWidget {
         useMaterial3: true,
       ),
       home: isLocalMode
-          ? const MainNavigationShell()
-          : authState.when(
-              data: (user) {
-                if (user != null) {
-                  return const MainNavigationShell();
-                }
-                return const SignInScreen();
-              },
-              loading: () => const Scaffold(
-                backgroundColor: AppColors.background,
-                body: Center(
-                  child: CircularProgressIndicator(color: AppColors.primary),
-                ),
-              ),
-              error: (_, __) => const SignInScreen(),
+          ? MainNavigationShell(key: ValueKey<String>(userId))
+          : AuthGateScreen(
+              authenticatedBuilder: (_) =>
+                  MainNavigationShell(key: ValueKey<String>(userId)),
             ),
     );
   }

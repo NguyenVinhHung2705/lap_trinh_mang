@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/models/recipe.dart';
 import '../providers/recipe_list_provider.dart';
 import '../widgets/recipe_card.dart';
