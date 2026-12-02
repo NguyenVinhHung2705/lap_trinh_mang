@@ -50,3 +50,6 @@ app.*.map.json
 # Private agent notes
 agent-brief-mod04.md
 ke-hoach-ho-nguyen-khoi.md
+
+# Netlify local link state
+.netlify/
