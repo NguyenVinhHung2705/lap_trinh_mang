@@ -1,6 +1,5 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../pantry/data/models/food_item.dart';
 import '../../pantry/data/pantry_mock_data.dart';
 import '../../recipe/data/recipe_mock_data.dart';
 import '../data/meal_repository.dart';
@@ -51,7 +50,7 @@ class RecipeIngredientDto {
   final double quantity;
 }
 
-/// Read-only projection of a food item (`thuc_pham`, owned by MOD-01).
+/// Read-only projection of a food item (`thuc_pham_global`, owned by MOD-01).
 class FoodSummary {
   const FoodSummary({
     required this.id,
@@ -83,7 +82,7 @@ class UnitInfo {
   /// Measurement group such as `MASS`, `VOLUME`, or `COUNT`.
   final String measurementGroup;
 
-  /// Multiplier to convert a value in this unit into the group's base unit.
+  /// Multiplier to convert a value in this unit into the group's base unit (`g = 1`, `kg = 1000`, `ml = 1`, `l = 1000`).
   final double toBaseFactor;
 
   /// Checks whether this unit can convert to [baseUnit] (MOD-04-04).
@@ -108,12 +107,12 @@ abstract interface class RecipeCatalogReader {
 /// Integration contract for reading foods and units from MOD-01.
 abstract interface class FoodCatalogReader {
   Future<FoodSummary?> getFood(String foodId);
-  Future<List<FoodSummary>> searchFoods({String query = ''});
+  Future<List<FoodSummary>> searchFoods({String userId = '', String query = ''});
   Future<UnitInfo?> getUnit(String unitId);
   Future<List<UnitInfo>> getCompatibleUnits(String baseUnitId);
 }
 
-/// Supabase implementation of [RecipeCatalogReader] over `cong_thuc` table.
+/// Supabase implementation of [RecipeCatalogReader] over `cong_thuc`.
 class SupabaseRecipeCatalogReader implements RecipeCatalogReader {
   SupabaseRecipeCatalogReader({SupabaseClient? supabase})
       : _customSupabase = supabase;
@@ -124,17 +123,14 @@ class SupabaseRecipeCatalogReader implements RecipeCatalogReader {
   @override
   Future<RecipeSummary?> getRecipe(String recipeId) async {
     try {
-      final rows = await _db
-          .from('cong_thuc')
-          .select()
-          .eq('id', recipeId)
-          .limit(1);
+      final rows =
+          await _db.from('cong_thuc').select().eq('id', recipeId).limit(1);
       if (rows.isNotEmpty) {
         return _mapRecipe(rows.first);
       }
     } catch (_) {}
 
-    // Fallback to mock data
+    // Local/mock recipe lookup for sample mock items (e.g., `recipe_pho_bo`).
     final mock = RecipeMockData.initialRecipes.cast<dynamic>().firstWhere(
           (r) => r.id == recipeId,
           orElse: () => null,
@@ -158,33 +154,34 @@ class SupabaseRecipeCatalogReader implements RecipeCatalogReader {
     String userId, {
     String query = '',
   }) async {
-    final lowerQuery = query.trim().toLowerCase();
-    try {
-      final rows = await _db.from('cong_thuc').select().limit(100);
-      if (rows.isNotEmpty) {
-        return rows
-            .map<RecipeSummary>((r) => _mapRecipe(r))
-            .where((recipe) => recipe.canUserAccess(userId))
-            .where((recipe) =>
-                lowerQuery.isEmpty ||
-                recipe.name.toLowerCase().contains(lowerQuery))
-            .toList();
-      }
-    } catch (_) {}
+    final trimmed = query.trim();
+    final lowerQuery = trimmed.toLowerCase();
 
-    return RecipeMockData.initialRecipes
-        .where((recipe) =>
-            lowerQuery.isEmpty ||
-            recipe.name.toLowerCase().contains(lowerQuery))
-        .map<RecipeSummary>((r) => RecipeSummary(
-              id: r.id,
-              authorId: r.authorId,
-              name: r.name,
-              baseServings: r.baseServings.toDouble(),
-              visibility: r.visibility.name.toUpperCase(),
-              cookingMinutes: r.cookingMinutes,
-              imageUrl: r.imageUrl,
-            ))
+    if (MealRepository.isMockUser(userId)) {
+      return RecipeMockData.initialRecipes
+          .where((recipe) =>
+              lowerQuery.isEmpty ||
+              recipe.name.toLowerCase().contains(lowerQuery))
+          .map<RecipeSummary>((r) => RecipeSummary(
+                id: r.id,
+                authorId: r.authorId,
+                name: r.name,
+                baseServings: r.baseServings.toDouble(),
+                visibility: r.visibility.name.toUpperCase(),
+                cookingMinutes: r.cookingMinutes,
+                imageUrl: r.imageUrl,
+              ))
+          .toList();
+    }
+
+    var builder = _db.from('cong_thuc').select();
+    if (trimmed.isNotEmpty) {
+      builder = builder.ilike('ten', '%$trimmed%');
+    }
+    final rows = await builder.order('ten').limit(100);
+    return rows
+        .map<RecipeSummary>((r) => _mapRecipe(r))
+        .where((recipe) => recipe.canUserAccess(userId))
         .toList();
   }
 
@@ -224,9 +221,8 @@ class SupabaseRecipeCatalogReader implements RecipeCatalogReader {
     return RecipeSummary(
       id: data['id']?.toString() ?? '',
       authorId: data['ma_tac_gia'] as String? ?? '',
-      name: data['ten'] as String? ?? 'CÃ´ng thá»©c',
+      name: data['ten'] as String? ?? 'Công thức',
       baseServings: (data['khau_phan'] as num?)?.toDouble() ?? 1,
-      // Shared schema: loai = 'SYSTEM' | 'USER'. USER recipes are private to author.
       visibility: (data['loai'] as String?)?.toUpperCase() == 'SYSTEM'
           ? 'SYSTEM'
           : 'PRIVATE',
@@ -236,13 +232,120 @@ class SupabaseRecipeCatalogReader implements RecipeCatalogReader {
   }
 }
 
-/// Supabase implementation of [FoodCatalogReader] over `thuc_pham` & `don_vi` tables.
+/// Supabase implementation of [FoodCatalogReader] over `thuc_pham_global` & `don_vi`.
 class SupabaseFoodCatalogReader implements FoodCatalogReader {
   SupabaseFoodCatalogReader({SupabaseClient? supabase})
       : _customSupabase = supabase;
 
   final SupabaseClient? _customSupabase;
   SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+
+  static const Map<String, UnitInfo> _builtinUnits = {
+    'unit_g': UnitInfo(
+      id: 'unit_g',
+      name: 'Gram',
+      symbol: 'g',
+      measurementGroup: 'MASS',
+      toBaseFactor: 1.0,
+    ),
+    'unit_kg': UnitInfo(
+      id: 'unit_kg',
+      name: 'Kilogram',
+      symbol: 'kg',
+      measurementGroup: 'MASS',
+      toBaseFactor: 1000.0,
+    ),
+    'unit_mg': UnitInfo(
+      id: 'unit_mg',
+      name: 'Miligram',
+      symbol: 'mg',
+      measurementGroup: 'MASS',
+      toBaseFactor: 0.001,
+    ),
+    'unit_ml': UnitInfo(
+      id: 'unit_ml',
+      name: 'Mililit',
+      symbol: 'ml',
+      measurementGroup: 'VOLUME',
+      toBaseFactor: 1.0,
+    ),
+    'unit_l': UnitInfo(
+      id: 'unit_l',
+      name: 'Lít',
+      symbol: 'l',
+      measurementGroup: 'VOLUME',
+      toBaseFactor: 1000.0,
+    ),
+    'unit_qua': UnitInfo(
+      id: 'unit_qua',
+      name: 'Quả',
+      symbol: 'quả',
+      measurementGroup: 'COUNT',
+      toBaseFactor: 1.0,
+    ),
+    'unit_goi': UnitInfo(
+      id: 'unit_goi',
+      name: 'Gói',
+      symbol: 'gói',
+      measurementGroup: 'COUNT',
+      toBaseFactor: 1.0,
+    ),
+    'unit_hop': UnitInfo(
+      id: 'unit_hop',
+      name: 'Hộp',
+      symbol: 'hộp',
+      measurementGroup: 'COUNT',
+      toBaseFactor: 1.0,
+    ),
+    'unit_chail': UnitInfo(
+      id: 'unit_chail',
+      name: 'Chai',
+      symbol: 'chai',
+      measurementGroup: 'COUNT',
+      toBaseFactor: 1.0,
+    ),
+  };
+
+  /// Normalizes both unit IDs (`unit_kg`) and symbols (`kg`, `quả`) to canonical IDs.
+  static String canonicalUnitId(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return switch (lower) {
+      'g' || 'gram' || 'gam' => 'unit_g',
+      'kg' => 'unit_kg',
+      'mg' => 'unit_mg',
+      'ml' => 'unit_ml',
+      'l' || 'lit' || 'lít' => 'unit_l',
+      'quả' || 'qua' => 'unit_qua',
+      'gói' || 'goi' => 'unit_goi',
+      'hộp' || 'hop' => 'unit_hop',
+      'chai' || 'unit_chai' => 'unit_chail',
+      _ => raw.trim(),
+    };
+  }
+
+  /// Resolves a [UnitInfo] cleanly from built-in defaults (used as fallback or in unit tests).
+  static UnitInfo? fallbackUnit(String unitId) {
+    final id = canonicalUnitId(unitId);
+    if (id.isEmpty) return null;
+    final builtin = _builtinUnits[id.toLowerCase()];
+    if (builtin != null) return builtin;
+
+    final lower = id.toLowerCase();
+    const mass = {'g', 'gram', 'kg', 'mg', 'unit_g', 'unit_kg', 'unit_mg'};
+    const volume = {'ml', 'l', 'lit', 'unit_ml', 'unit_l'};
+    final group = mass.contains(lower)
+        ? 'MASS'
+        : volume.contains(lower)
+            ? 'VOLUME'
+            : 'COUNT';
+    return UnitInfo(
+      id: id,
+      name: id,
+      symbol: id,
+      measurementGroup: group,
+      toBaseFactor: 1.0,
+    );
+  }
 
   @override
   Future<FoodSummary?> getFood(String foodId) async {
@@ -257,90 +360,53 @@ class SupabaseFoodCatalogReader implements FoodCatalogReader {
       }
     } catch (_) {}
 
-    // Fallback to mock data
-    FoodItem? mock;
     for (final f in PantryMockData.initialFoods) {
       if (f.id == foodId) {
-        mock = f;
-        break;
+        return FoodSummary(id: f.id, name: f.name, baseUnitId: f.baseUnit);
       }
-    }
-    if (mock != null) {
-      return FoodSummary(
-        id: mock.id,
-        name: mock.name,
-        baseUnitId: mock.baseUnit,
-      );
     }
     return null;
   }
 
   @override
-  Future<List<FoodSummary>> searchFoods({String query = ''}) async {
-    final lowerQuery = query.trim().toLowerCase();
-    try {
-      final rows = await _db.from('thuc_pham_global').select().limit(100);
-      if (rows.isNotEmpty) {
-        return rows
-            .map<FoodSummary>((r) => _mapFood(r))
-            .where((food) =>
-                lowerQuery.isEmpty ||
-                food.name.toLowerCase().contains(lowerQuery))
-            .toList();
-      }
-    } catch (_) {}
+  Future<List<FoodSummary>> searchFoods({
+    String userId = '',
+    String query = '',
+  }) async {
+    final trimmed = query.trim();
+    final lowerQuery = trimmed.toLowerCase();
 
-    return PantryMockData.initialFoods
-        .where((food) =>
-            lowerQuery.isEmpty ||
-            food.name.toLowerCase().contains(lowerQuery))
-        .map<FoodSummary>((f) => FoodSummary(
-              id: f.id,
-              name: f.name,
-              baseUnitId: f.baseUnit,
-            ))
-        .toList();
-  }
+    if (userId.isNotEmpty && MealRepository.isMockUser(userId)) {
+      return PantryMockData.initialFoods
+          .where((food) =>
+              lowerQuery.isEmpty ||
+              food.name.toLowerCase().contains(lowerQuery))
+          .map<FoodSummary>((f) => FoodSummary(
+                id: f.id,
+                name: f.name,
+                baseUnitId: f.baseUnit,
+              ))
+          .toList();
+    }
 
-  static String _canonicalUnitId(String raw) {
-    final lower = raw.trim().toLowerCase();
-    return switch (lower) {
-      'g' || 'gram' || 'gam' => 'unit_g',
-      'kg' => 'unit_kg',
-      'ml' => 'unit_ml',
-      'l' || 'lit' || 'lít' => 'unit_l',
-      'quả' || 'qua' => 'unit_qua',
-      'gói' || 'goi' => 'unit_goi',
-      'hộp' || 'hop' => 'unit_hop',
-      'chai' => 'unit_chail',
-      _ => raw.trim(),
-    };
+    var builder = _db.from('thuc_pham_global').select();
+    if (trimmed.isNotEmpty) {
+      builder = builder.ilike('ten', '%$trimmed%');
+    }
+    final rows = await builder.order('ten').limit(100);
+    return rows.map<FoodSummary>((r) => _mapFood(r)).toList();
   }
 
   @override
   Future<UnitInfo?> getUnit(String unitId) async {
-    final canonicalId = _canonicalUnitId(unitId);
+    final canonicalId = canonicalUnitId(unitId);
+    if (canonicalId.isEmpty) return null;
     try {
       final rows =
           await _db.from('don_vi').select().eq('id', canonicalId).limit(1);
       if (rows.isNotEmpty) return _mapUnit(rows.first);
     } catch (_) {}
-    return _fallbackUnit(canonicalId);
-  }
-
-  /// Offline/demo fallback when `don_vi` has no row for [unitId].
-  static UnitInfo? _fallbackUnit(String unitId) {
-    final id = _canonicalUnitId(unitId);
-    if (id.isEmpty) return null;
-    final lower = id.toLowerCase();
-    const mass = {'g', 'gram', 'kg', 'mg', 'unit_g', 'unit_kg'};
-    const volume = {'ml', 'l', 'lit', 'unit_ml', 'unit_l'};
-    final group = mass.contains(lower)
-        ? 'MASS'
-        : volume.contains(lower)
-            ? 'VOLUME'
-            : 'COUNT';
-    return UnitInfo(id: id, name: id, symbol: id, measurementGroup: group);
+    return fallbackUnit(canonicalId);
   }
 
   @override
@@ -350,30 +416,41 @@ class SupabaseFoodCatalogReader implements FoodCatalogReader {
 
     try {
       final rows = await _db.from('don_vi').select();
-      return rows
+      final dbMatches = rows
           .map<UnitInfo>((r) => _mapUnit(r))
           .where((unit) => unit.isConvertibleTo(baseUnit))
           .toList();
-    } catch (_) {
-      return const [];
-    }
+      if (dbMatches.isNotEmpty) return dbMatches;
+    } catch (_) {}
+
+    // Offline/empty-table fallback: return built-in units of the same group, or `[baseUnit]`.
+    final group = baseUnit.measurementGroup.trim().toUpperCase();
+    if (group == 'COUNT') return [baseUnit];
+    final fallbackMatches = _builtinUnits.values
+        .where((u) => u.measurementGroup == group)
+        .toList();
+    return fallbackMatches.isNotEmpty ? fallbackMatches : [baseUnit];
   }
 
   static FoodSummary _mapFood(Map<String, dynamic> data) {
     return FoodSummary(
       id: data['id'] as String? ?? '',
-      name: data['ten'] as String? ?? 'Thá»±c pháº©m',
+      name: data['ten'] as String? ?? 'Thực phẩm',
       baseUnitId: data['don_vi_co_so'] as String? ?? '',
       imageUrl: data['hinh_anh'] as String?,
     );
   }
 
   static UnitInfo _mapUnit(Map<String, dynamic> data) {
+    final id = canonicalUnitId(data['id'] as String? ?? '');
+    final defaultFactor = _builtinUnits[id.toLowerCase()]?.toBaseFactor ?? 1.0;
     return UnitInfo(
-      id: data['id'] as String? ?? '',
+      id: id,
       name: data['ten'] as String? ?? '',
-      symbol: data['ky_hieu'] as String? ?? (data['id'] as String? ?? ''),
+      symbol: data['ky_hieu'] as String? ?? id,
       measurementGroup: data['nhom_do_luong'] as String? ?? 'COUNT',
+      toBaseFactor:
+          (data['he_so_quy_doi'] as num?)?.toDouble() ?? defaultFactor,
     );
   }
 }
@@ -399,15 +476,15 @@ class MealService {
     required String recipeId,
     required double servings,
   }) async {
-    _requirePositive(servings, 'Sá»‘ kháº©u pháº§n pháº£i lá»›n hÆ¡n 0.');
+    _requirePositive(servings, 'Số khẩu phần phải lớn hơn 0.');
     await _requirePlannedMeal(userId, mealId);
 
     final recipe = await _recipeReader.getRecipe(recipeId);
     if (recipe == null) {
-      throw const MealPlanException('KhÃ´ng tÃ¬m tháº¥y cÃ´ng thá»©c náº¥u Äƒn.');
+      throw const MealPlanException('Không tìm thấy công thức nấu ăn.');
     }
     if (!recipe.canUserAccess(userId)) {
-      throw const MealPlanException('Báº¡n khÃ´ng cÃ³ quyá»n sá»­ dá»¥ng cÃ´ng thá»©c nÃ y.');
+      throw const MealPlanException('Bạn không có quyền sử dụng công thức này.');
     }
 
     final item = MealItem.recipe(
@@ -415,6 +492,7 @@ class MealService {
       mealId: mealId,
       recipeId: recipeId,
       servings: servings,
+      displayName: recipe.name,
     );
     return _mealRepository.addMealItem(userId: userId, item: item);
   }
@@ -427,21 +505,21 @@ class MealService {
     required String unitId,
     required double quantity,
   }) async {
-    _requirePositive(quantity, 'Sá»‘ lÆ°á»£ng sá»­ dá»¥ng pháº£i lá»›n hÆ¡n 0.');
+    _requirePositive(quantity, 'Số lượng sử dụng phải lớn hơn 0.');
     await _requirePlannedMeal(userId, mealId);
 
     final food = await _foodReader.getFood(foodId);
     if (food == null) {
-      throw const MealPlanException('KhÃ´ng tÃ¬m tháº¥y thá»±c pháº©m.');
+      throw const MealPlanException('Không tìm thấy thực phẩm.');
     }
     final unit = await _foodReader.getUnit(unitId);
     final baseUnit = await _foodReader.getUnit(food.baseUnitId);
     if (unit == null || baseUnit == null) {
-      throw const MealPlanException('ÄÆ¡n vá»‹ tÃ­nh khÃ´ng há»£p lá»‡.');
+      throw const MealPlanException('Đơn vị tính không hợp lệ.');
     }
     if (!unit.isConvertibleTo(baseUnit)) {
       throw MealPlanException(
-        'ÄÆ¡n vá»‹ "${unit.symbol}" khÃ´ng quy Ä‘á»•i Ä‘Æ°á»£c vá» Ä‘Æ¡n vá»‹ tá»“n kho "${baseUnit.symbol}".',
+        'Đơn vị "${unit.symbol}" không quy đổi được về đơn vị tồn kho "${baseUnit.symbol}".',
       );
     }
 
@@ -449,8 +527,10 @@ class MealService {
       id: 'new',
       mealId: mealId,
       foodId: foodId,
-      unitId: unitId,
+      unitId: unit.id,
       quantity: quantity,
+      displayName: food.name,
+      unitSymbol: unit.symbol,
     );
     return _mealRepository.addMealItem(userId: userId, item: item);
   }
@@ -462,7 +542,7 @@ class MealService {
     required String itemId,
     required double quantity,
   }) async {
-    _requirePositive(quantity, 'Sá»‘ lÆ°á»£ng hoáº·c kháº©u pháº§n pháº£i lá»›n hÆ¡n 0.');
+    _requirePositive(quantity, 'Số lượng hoặc khẩu phần phải lớn hơn 0.');
     await _mealRepository.updateMealItemQuantity(
       userId: userId,
       mealId: mealId,
@@ -526,7 +606,7 @@ class MealService {
       throw const MealAlreadyCompletedException();
     }
     if (meal.isCancelled) {
-      throw const MealPlanException('Bá»¯a Äƒn Ä‘Ã£ bá»‹ há»§y.');
+      throw const MealPlanException('Bữa ăn đã bị hủy.');
     }
     return meal;
   }

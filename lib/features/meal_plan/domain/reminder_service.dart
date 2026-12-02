@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -62,10 +64,15 @@ class FlutterLocalNotificationScheduler implements LocalNotificationScheduler {
   bool _initialized = false;
 
   Future<void> _initIfNeeded() async {
-    if (_initialized) return;
+    if (_initialized || kIsWeb) return;
     tz_data.initializeTimeZones();
+    try {
+      tz.setLocalLocation(tz.getLocation('Asia/Ho_Chi_Minh'));
+    } catch (_) {}
+
     const initSettings = InitializationSettings(
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      iOS: DarwinInitializationSettings(),
     );
     await _plugin.initialize(initSettings);
     _initialized = true;
@@ -73,7 +80,7 @@ class FlutterLocalNotificationScheduler implements LocalNotificationScheduler {
 
   @override
   Future<bool> ensurePermission() async {
-    // Web build (Vercel demo): no OS notifications → in-app reminder only.
+    // Web build (Netlify/Vercel demo): no OS notifications -> in-app reminder only.
     if (kIsWeb) return false;
     await _initIfNeeded();
     final androidImpl = _plugin.resolvePlatformSpecificImplementation<
@@ -94,6 +101,7 @@ class FlutterLocalNotificationScheduler implements LocalNotificationScheduler {
     required String body,
     required DateTime scheduledAt,
   }) async {
+    if (kIsWeb) return;
     await _initIfNeeded();
     final tzDateTime = tz.TZDateTime.from(scheduledAt, tz.local);
     const details = NotificationDetails(
@@ -104,6 +112,7 @@ class FlutterLocalNotificationScheduler implements LocalNotificationScheduler {
         importance: Importance.high,
         priority: Priority.high,
       ),
+      iOS: DarwinNotificationDetails(),
     );
 
     await _plugin.zonedSchedule(
@@ -143,11 +152,18 @@ class ReminderService {
 
   static const String notificationsTable = 'thong_bao';
 
-  static bool _isMockUser(String userId) =>
-      userId.isEmpty || userId.startsWith('mock_') || userId.startsWith('guest_');
+  /// Clears in-memory reminder cache for account sign-out (`AUTH-BUG-003`).
+  static void resetMemoryCache() {
+    _memoryReminders.clear();
+    if (!_mockUpdates.isClosed) {
+      _mockUpdates.add('*');
+    }
+  }
 
   /// In-memory reminders for guest/offline mode.
   static final Map<String, MealReminderNotification> _memoryReminders = {};
+  static final StreamController<String> _mockUpdates =
+      StreamController<String>.broadcast();
 
   /// Deterministic row ID in `thong_bao` so rescheduling updates in place without duplicates.
   static String notificationDocId(String mealId) => 'meal_reminder_$mealId';
@@ -209,7 +225,7 @@ class ReminderService {
         osScheduled = true;
       }
     } catch (_) {
-      osScheduled = false; // plugin unavailable → in-app only
+      osScheduled = false; // plugin unavailable -> in-app only
     }
 
     return ReminderScheduleResult(
@@ -217,6 +233,20 @@ class ReminderService {
       osNotificationScheduled: osScheduled,
       inAppReminderSaved: true,
     );
+  }
+
+  /// Cancels old reminder under [oldMealId] and reschedules for [updatedMeal] (`MPL-WF-006`).
+  Future<ReminderScheduleResult?> rescheduleFromPrevious({
+    required String oldMealId,
+    required Meal updatedMeal,
+  }) async {
+    if (oldMealId != updatedMeal.id) {
+      await _cancelNotificationArtifactsOnly(
+        userId: updatedMeal.userId,
+        mealId: oldMealId,
+      );
+    }
+    return rescheduleIfSet(updatedMeal);
   }
 
   /// Reschedules an existing reminder after a meal was moved (`MOD-04-05` + `MOD-04-06`).
@@ -238,19 +268,7 @@ class ReminderService {
     required String userId,
     required String mealId,
   }) async {
-    try {
-      await _scheduler.cancel(notificationIntId(mealId));
-    } catch (_) {}
-
-    _memoryReminders.remove(_rowId(userId, mealId));
-    if (!_isMockUser(userId)) {
-      try {
-        await _db
-            .from(notificationsTable)
-            .delete()
-            .eq('id', _rowId(userId, mealId));
-      } catch (_) {}
-    }
+    await _cancelNotificationArtifactsOnly(userId: userId, mealId: mealId);
 
     final meal =
         await _mealRepository.getMealById(userId: userId, mealId: mealId);
@@ -263,6 +281,28 @@ class ReminderService {
     }
   }
 
+  Future<void> _cancelNotificationArtifactsOnly({
+    required String userId,
+    required String mealId,
+  }) async {
+    try {
+      await _scheduler.cancel(notificationIntId(mealId));
+    } catch (_) {}
+
+    _memoryReminders.remove(_rowId(userId, mealId));
+    if (!_mockUpdates.isClosed) {
+      _mockUpdates.add(userId);
+    }
+    if (!MealRepository.isMockUser(userId)) {
+      try {
+        await _db
+            .from(notificationsTable)
+            .delete()
+            .eq('id', _rowId(userId, mealId));
+      } catch (_) {}
+    }
+  }
+
   /// Streams unread in-app `MEAL_REMINDER` records whose trigger time has arrived.
   Stream<List<MealReminderNotification>> watchDueInAppReminders(String userId) {
     List<MealReminderNotification> due(Iterable<MealReminderNotification> all) {
@@ -272,10 +312,8 @@ class ReminderService {
           .toList();
     }
 
-    if (_isMockUser(userId)) {
-      return Stream.value(
-        due(_memoryReminders.values.where((n) => n.userId == userId)),
-      );
+    if (MealRepository.isMockUser(userId)) {
+      return _watchMockDueReminders(userId, due);
     }
 
     return _db
@@ -286,6 +324,20 @@ class ReminderService {
             .where((r) => r['loai'] == 'MEAL_REMINDER')
             .map(_mapNotification)))
         .handleError((_) => <MealReminderNotification>[]);
+  }
+
+  Stream<List<MealReminderNotification>> _watchMockDueReminders(
+    String userId,
+    List<MealReminderNotification> Function(Iterable<MealReminderNotification>)
+        filterDue,
+  ) async* {
+    yield filterDue(_memoryReminders.values.where((n) => n.userId == userId));
+    await for (final changedUid in _mockUpdates.stream) {
+      if (changedUid == '*' || changedUid == userId) {
+        yield filterDue(
+            _memoryReminders.values.where((n) => n.userId == userId));
+      }
+    }
   }
 
   /// Marks an in-app `MEAL_REMINDER` as read (`da_doc = true`).
@@ -303,14 +355,15 @@ class ReminderService {
         scheduledAt: mem.scheduledAt,
         isRead: true,
       );
+      if (!_mockUpdates.isClosed) {
+        _mockUpdates.add(userId);
+      }
     }
-    if (_isMockUser(userId)) return;
+    if (MealRepository.isMockUser(userId)) return;
 
-    try {
-      await _db
-          .from(notificationsTable)
-          .update({'da_doc': true}).eq('id', notificationId);
-    } catch (_) {}
+    await _db
+        .from(notificationsTable)
+        .update({'da_doc': true}).eq('id', notificationId);
   }
 
   Future<void> _upsertNotificationRecord({
@@ -320,29 +373,30 @@ class ReminderService {
     required DateTime scheduledAt,
   }) async {
     final id = _rowId(userId, mealId);
-    _memoryReminders[id] = MealReminderNotification(
-      id: id,
-      userId: userId,
-      mealId: mealId,
-      message: message,
-      scheduledAt: scheduledAt,
-      isRead: false,
-    );
-    if (_isMockUser(userId)) return;
-
-    try {
-      await _db.from(notificationsTable).upsert({
-        'id': id,
-        'user_id': userId,
-        'meal_id': MealRepository.rowMealId(userId, mealId),
-        'loai': 'MEAL_REMINDER',
-        'noi_dung': message,
-        'thoi_diem_gui': scheduledAt.toUtc().toIso8601String(),
-        'da_doc': false,
-      });
-    } catch (_) {
-      // Keep the in-memory reminder so the demo still works offline.
+    if (MealRepository.isMockUser(userId)) {
+      _memoryReminders[id] = MealReminderNotification(
+        id: id,
+        userId: userId,
+        mealId: mealId,
+        message: message,
+        scheduledAt: scheduledAt,
+        isRead: false,
+      );
+      if (!_mockUpdates.isClosed) {
+        _mockUpdates.add(userId);
+      }
+      return;
     }
+
+    await _db.from(notificationsTable).upsert({
+      'id': id,
+      'user_id': userId,
+      'meal_id': MealRepository.rowMealId(userId, mealId),
+      'loai': 'MEAL_REMINDER',
+      'noi_dung': message,
+      'thoi_diem_gui': scheduledAt.toUtc().toIso8601String(),
+      'da_doc': false,
+    });
   }
 
   static String _buildReminderMessage(Meal meal) {

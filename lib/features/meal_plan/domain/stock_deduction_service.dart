@@ -103,7 +103,7 @@ abstract interface class PantryBatchReader {
   });
 }
 
-/// Supabase implementation reading `lo_thuc_pham` (shared schema in `SPRINT_FINAL.md`).
+/// Supabase implementation reading `lo_thuc_pham` (`SPRINT_FINAL.md`).
 class SupabasePantryBatchReader implements PantryBatchReader {
   SupabasePantryBatchReader({SupabaseClient? supabase})
       : _customSupabase = supabase;
@@ -122,74 +122,65 @@ class SupabasePantryBatchReader implements PantryBatchReader {
   }) async {
     final refDateKey = Meal.formatLocalDate(referenceDate);
 
-    if (userId.isEmpty ||
-        userId.startsWith('mock_') ||
-        userId.startsWith('guest_')) {
+    if (MealRepository.isMockUser(userId)) {
       return _getMemoryBatches(foodId, refDateKey);
     }
 
-    try {
-      final rows = await _db
-          .from('lo_thuc_pham')
-          .select()
-          .eq('user_id', userId)
-          .eq('thuc_pham_id', foodId)
-          .gt('so_luong', 0);
+    final rows = await _db
+        .from('lo_thuc_pham')
+        .select()
+        .eq('user_id', userId)
+        .eq('thuc_pham_id', foodId)
+        .gt('so_luong', 0);
 
-      final batches = <PantryBatchInfo>[];
-      for (final r in rows) {
-        final expRaw = r['ngay_het_han'];
-        final expDate =
-            expRaw == null ? _noExpiry : Meal.parseLocalDate(expRaw as Object);
-        if (Meal.formatLocalDate(expDate).compareTo(refDateKey) < 0) {
-          continue; // expired → never deducted
-        }
-        final createdRaw = r['created_at'];
-        batches.add(
-          PantryBatchInfo(
-            id: r['id'].toString(),
-            foodId: foodId,
-            locationId: r['vi_tri'] as String? ?? '',
-            importDate: createdRaw is String
-                ? DateTime.parse(createdRaw).toLocal()
-                : DateTime.now(),
-            expiryDate: expDate,
-            availableQuantity: (r['so_luong'] as num?)?.toDouble() ?? 0,
-          ),
-        );
+    final batches = <PantryBatchInfo>[];
+    for (final r in rows) {
+      final expRaw = r['ngay_het_han'];
+      final expDate =
+          expRaw == null ? _noExpiry : Meal.parseLocalDate(expRaw as Object);
+      if (Meal.formatLocalDate(expDate).compareTo(refDateKey) < 0) {
+        continue; // expired -> never deducted
       }
-
-      // FEFO: earliest expiry first, then oldest import (TC-11).
-      batches.sort((a, b) {
-        final byExpiry = a.expiryDate.compareTo(b.expiryDate);
-        return byExpiry != 0 ? byExpiry : a.importDate.compareTo(b.importDate);
-      });
-      return batches;
-    } catch (_) {
-      return const [];
+      final createdRaw = r['created_at'];
+      batches.add(
+        PantryBatchInfo(
+          id: r['id'].toString(),
+          foodId: foodId,
+          locationId: r['vi_tri'] as String? ?? '',
+          importDate: createdRaw is String
+              ? DateTime.parse(createdRaw).toLocal()
+              : DateTime.now(),
+          expiryDate: expDate,
+          availableQuantity: (r['so_luong'] as num?)?.toDouble() ?? 0,
+        ),
+      );
     }
+
+    // FEFO: earliest expiry first, then oldest import (TC-11).
+    batches.sort((a, b) {
+      final byExpiry = a.expiryDate.compareTo(b.expiryDate);
+      return byExpiry != 0 ? byExpiry : a.importDate.compareTo(b.importDate);
+    });
+    return batches;
   }
 
   List<PantryBatchInfo> _getMemoryBatches(String foodId, String refDateKey) {
     final memoryBatches = <PantryBatchInfo>[];
     for (final b in PantryMockData.initialBatches) {
-      if (b.foodId == foodId ||
-          foodId.contains(b.foodId) ||
-          b.foodId.contains(foodId)) {
-        final expKey = Meal.formatLocalDate(b.expiryDate);
-        if (expKey.compareTo(refDateKey) < 0) continue;
-        if (b.quantity <= 0) continue;
-        memoryBatches.add(
-          PantryBatchInfo(
-            id: b.id,
-            foodId: foodId,
-            locationId: b.locationName,
-            importDate: b.importDate,
-            expiryDate: b.expiryDate,
-            availableQuantity: b.quantity,
-          ),
-        );
-      }
+      if (b.foodId != foodId) continue;
+      final expKey = Meal.formatLocalDate(b.expiryDate);
+      if (expKey.compareTo(refDateKey) < 0) continue;
+      if (b.quantity <= 0) continue;
+      memoryBatches.add(
+        PantryBatchInfo(
+          id: b.id,
+          foodId: foodId,
+          locationId: b.locationName,
+          importDate: b.importDate,
+          expiryDate: b.expiryDate,
+          availableQuantity: b.quantity,
+        ),
+      );
     }
     memoryBatches.sort((a, b) => a.expiryDate.compareTo(b.expiryDate));
     return memoryBatches;
@@ -274,14 +265,15 @@ class StockDeductionService {
   /// Completes a meal and deducts stock atomically (MOD-04-08).
   ///
   /// Guarantees (enforced inside PostgreSQL function `complete_meal_fefo`):
-  /// 1. Idempotency (TC-10): already COMPLETED → returns without re-deducting.
-  /// 2. All-or-nothing (TC-09): any shortage → `RAISE EXCEPTION` → full rollback.
+  /// 1. Idempotency (TC-10): already COMPLETED -> returns without re-deducting.
+  /// 2. All-or-nothing (TC-09): any shortage -> `RAISE EXCEPTION` -> full rollback.
   /// 3. FEFO (TC-11): earliest-expiry batches deducted first (`FOR UPDATE` row locks).
   /// 4. Audit trail: `bien_dong_kho` rows with `loai_bien_dong = 'CONSUME'`,
-  ///    `so_luong_nhap = 0`, `so_luong_xuat = deducted amount`.
+  ///    `ma_lo = batch.id`, `so_luong_nhap = 0`, `so_luong_xuat = deducted amount`.
   Future<Meal> completeMealAtomic({
     required String userId,
     required ConsumptionRequest request,
+    Future<void> Function(String mealId)? onCompletedCancelReminder,
   }) async {
     final currentMeal = await _mealRepository.getMealById(
       userId: userId,
@@ -294,14 +286,16 @@ class StockDeductionService {
     }
 
     // Guest/offline mode: no real stock to deduct.
-    if (userId.isEmpty ||
-        userId.startsWith('mock_') ||
-        userId.startsWith('guest_')) {
-      return _mealRepository.markMealCompleted(
+    if (MealRepository.isMockUser(userId)) {
+      final done = await _mealRepository.markMealCompleted(
         userId: userId,
         mealId: currentMeal.id,
         completedAt: DateTime.now(),
       );
+      if (onCompletedCancelReminder != null) {
+        await onCompletedCancelReminder(done.id);
+      }
+      return done;
     }
 
     // Fast fail with a friendly shortage message before hitting the database.
@@ -331,7 +325,6 @@ class StockDeductionService {
       });
     } on PostgrestException catch (e) {
       if (e.message.contains('INSUFFICIENT_STOCK')) {
-        // Stock changed between preview and commit → re-read and report.
         final fresh = await previewPlan(userId: userId, request: request);
         throw InsufficientStockException(
           fresh.shortages.isNotEmpty ? fresh.shortages : preview.plans,
@@ -352,6 +345,10 @@ class StockDeductionService {
       throw MealPlanException('Lỗi hoàn thành bữa ăn: ${e.message}');
     }
 
+    if (onCompletedCancelReminder != null) {
+      await onCompletedCancelReminder(currentMeal.id);
+    }
+
     final updated = await _mealRepository.getMealById(
       userId: userId,
       mealId: currentMeal.id,
@@ -360,6 +357,7 @@ class StockDeductionService {
         currentMeal.copyWith(
           status: MealStatus.completed,
           completedAt: DateTime.now(),
+          clearReminderAt: true,
         );
   }
 }

@@ -5,20 +5,24 @@
 -- File này an toàn để chạy nhiều lần (idempotent: sử dụng ON CONFLICT DO NOTHING / DO UPDATE)
 -- ════════════════════════════════════════════════════════════════════
 
--- 1. ĐƠN VỊ TÍNH (don_vi)
-INSERT INTO don_vi (id, ten, ky_hieu, nhom_do_luong) VALUES
-  ('unit_g', 'Gram', 'g', 'MASS'),
-  ('unit_kg', 'Kilogram', 'kg', 'MASS'),
-  ('unit_ml', 'Mililit', 'ml', 'VOLUME'),
-  ('unit_l', 'Lít', 'l', 'VOLUME'),
-  ('unit_qua', 'Quả', 'quả', 'COUNT'),
-  ('unit_goi', 'Gói', 'gói', 'COUNT'),
-  ('unit_hop', 'Hộp', 'hộp', 'COUNT'),
-  ('unit_chail', 'Chai', 'chai', 'COUNT')
+-- 1. ĐƠN VỊ TÍNH (don_vi) — Chuẩn he_so_quy_doi (gốc nhỏ: g = 1, ml = 1)
+ALTER TABLE don_vi ADD COLUMN IF NOT EXISTS he_so_quy_doi NUMERIC DEFAULT 1.0;
+
+INSERT INTO don_vi (id, ten, ky_hieu, nhom_do_luong, he_so_quy_doi) VALUES
+  ('unit_g', 'Gram', 'g', 'MASS', 1.0),
+  ('unit_kg', 'Kilogram', 'kg', 'MASS', 1000.0),
+  ('unit_mg', 'Miligram', 'mg', 'MASS', 0.001),
+  ('unit_ml', 'Mililit', 'ml', 'VOLUME', 1.0),
+  ('unit_l', 'Lít', 'l', 'VOLUME', 1000.0),
+  ('unit_qua', 'Quả', 'quả', 'COUNT', 1.0),
+  ('unit_goi', 'Gói', 'gói', 'COUNT', 1.0),
+  ('unit_hop', 'Hộp', 'hộp', 'COUNT', 1.0),
+  ('unit_chail', 'Chai', 'chai', 'COUNT', 1.0)
 ON CONFLICT (id) DO UPDATE SET
   ten = EXCLUDED.ten,
   ky_hieu = EXCLUDED.ky_hieu,
-  nhom_do_luong = EXCLUDED.nhom_do_luong;
+  nhom_do_luong = EXCLUDED.nhom_do_luong,
+  he_so_quy_doi = EXCLUDED.he_so_quy_doi;
 
 -- 2. THỰC PHẨM TOÀN CỤC (thuc_pham_global)
 INSERT INTO thuc_pham_global (id, ten, ten_danh_muc, don_vi_co_so, hinh_anh, ton_kho_toi_thieu) VALUES

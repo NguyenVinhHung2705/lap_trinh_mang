@@ -13,6 +13,16 @@ final reminderServiceProvider = Provider<ReminderService>((ref) {
   );
 });
 
+/// Streams unread due in-app `MEAL_REMINDER` records for the active user (`MPL-WF-006`).
+final dueInAppRemindersProvider =
+    StreamProvider.autoDispose<List<MealReminderNotification>>((ref) {
+  final userId = ref.watch(currentUserIdProvider);
+  if (userId.isEmpty) {
+    return Stream.value(const <MealReminderNotification>[]);
+  }
+  return ref.watch(reminderServiceProvider).watchDueInAppReminders(userId);
+});
+
 /// Bottom sheet for configuring or cancelling a meal preparation reminder (`MOD-04-06`).
 class ReminderBottomSheet extends ConsumerStatefulWidget {
   const ReminderBottomSheet({
