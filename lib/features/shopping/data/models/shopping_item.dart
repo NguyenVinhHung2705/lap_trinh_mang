@@ -137,7 +137,7 @@ class ShoppingItem {
     return missing;
   }
 
-  /// Serializes to a Firestore-compatible map matching `schema.sql`.
+  /// Serializes to a canonical map matching `schema.sql`.
   Map<String, Object?> toMap() {
     return {
       'ma_danh_sach': listId,
@@ -161,16 +161,47 @@ class ShoppingItem {
     };
   }
 
-  /// Deserializes a Firestore map into [ShoppingItem].
-  factory ShoppingItem.fromMap(Map<String, Object?> map, {required String id}) {
-    final rawListId = map['ma_danh_sach'] as String?;
-    final rawFoodId = map['ma_thuc_pham'] as String?;
-    final rawFoodName = map['ten_thuc_pham'] as String? ?? 'Thực phẩm';
-    final rawUnitId = map['ma_don_vi'] as String?;
-    final rawUnitName = map['ten_don_vi'] as String? ?? '';
-    final rawPlannedQty = (map['so_luong_can_mua'] as num?)?.toDouble();
+  /// Serializes to Supabase PostgreSQL `chi_tiet_mua` columns.
+  Map<String, Object?> toSupabaseRow({required String userId}) {
+    return {
+      'danh_sach_id': listId,
+      'user_id': userId,
+      'thuc_pham_id': foodId,
+      'ten_thuc_pham': foodName,
+      'ma_don_vi': unitId,
+      'don_vi': unitName,
+      'ma_danh_muc': categoryId,
+      'ten_danh_muc': categoryName,
+      'so_luong_can': plannedQuantity,
+      'so_luong_da_mua': actualQuantity,
+      'da_mua': isBought,
+      'da_dong_bo_kho': isSynced,
+      'han_su_dung': expiryDate != null
+          ? '${expiryDate!.year.toString().padLeft(4, '0')}-${expiryDate!.month.toString().padLeft(2, '0')}-${expiryDate!.day.toString().padLeft(2, '0')}'
+          : null,
+      'ma_vi_tri': locationId,
+      'ten_vi_tri': locationName,
+      'ngay_nhap': importDate?.toUtc().toIso8601String(),
+      'ngay_dong_bo': syncedAt?.toUtc().toIso8601String(),
+      'ghi_chu': note?.trim(),
+    };
+  }
 
-    if (rawListId == null || rawFoodId == null || rawUnitId == null || rawPlannedQty == null) {
+  /// Deserializes a Supabase or canonical map into [ShoppingItem].
+  factory ShoppingItem.fromMap(Map<String, Object?> map, {required String id}) {
+    final rawListId =
+        (map['danh_sach_id'] ?? map['ma_danh_sach']) as String?;
+    final rawFoodId =
+        (map['thuc_pham_id'] ?? map['ma_thuc_pham']) as String?;
+    final rawFoodName = map['ten_thuc_pham'] as String? ?? 'Thực phẩm';
+    final rawUnitName = (map['don_vi'] ?? map['ten_don_vi']) as String? ?? '';
+    final rawUnitId =
+        (map['ma_don_vi'] as String?) ??
+            (rawUnitName.isNotEmpty ? rawUnitName : 'unit');
+    final rawPlannedQty =
+        ((map['so_luong_can'] ?? map['so_luong_can_mua']) as num?)?.toDouble();
+
+    if (rawListId == null || rawFoodId == null || rawPlannedQty == null) {
       throw FormatException('Missing required fields in ShoppingItem map for id=$id');
     }
 
@@ -191,7 +222,8 @@ class ShoppingItem {
       locationId: map['ma_vi_tri'] as String?,
       locationName: map['ten_vi_tri'] as String?,
       importDate: _parseDateTime(map['ngay_nhap']),
-      createdAt: _parseDateTime(map['ngay_tao']) ?? DateTime.now(),
+      createdAt:
+          _parseDateTime(map['created_at'] ?? map['ngay_tao']) ?? DateTime.now(),
       syncedAt: _parseDateTime(map['ngay_dong_bo']),
       note: map['ghi_chu'] as String?,
     );

@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
 import '../../data/adapters/pantry_adapter.dart';
-import '../../data/models/shopping_item.dart';
 import '../../domain/shopping_sync_service.dart';
 import '../providers/shopping_providers.dart';
 import '../widgets/sync_item_editor_card.dart';
@@ -254,50 +253,83 @@ class _ShoppingSyncScreenState extends ConsumerState<ShoppingSyncScreen> {
                 item: item,
                 locations: locations,
                 onExpiryDateChanged: (exp) async {
-                  await ref
-                      .read(shoppingRepositoryProvider)
-                      .updateItemActualDetails(
-                        userId: widget.userId,
-                        listId: widget.listId,
-                        itemId: item.id,
-                        actualQuantity: item.actualQuantity > 0
-                            ? item.actualQuantity
-                            : item.plannedQuantity,
-                        expiryDate: exp,
-                        locationId: item.locationId,
-                        locationName: item.locationName,
+                  try {
+                    await ref
+                        .read(shoppingServiceProvider)
+                        .updateItemActualDetails(
+                          userId: widget.userId,
+                          listId: widget.listId,
+                          itemId: item.id,
+                          actualQuantity: item.actualQuantity > 0
+                              ? item.actualQuantity
+                              : item.plannedQuantity,
+                          expiryDate: exp,
+                          locationId: item.locationId,
+                          locationName: item.locationName,
+                        );
+                    await _loadPreview();
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Không thể cập nhật HSD: $e'),
+                          backgroundColor: AppColors.statusDanger,
+                        ),
                       );
-                  await _loadPreview();
+                    }
+                  }
                 },
                 onLocationChanged: (loc) async {
-                  await ref
-                      .read(shoppingRepositoryProvider)
-                      .updateItemActualDetails(
-                        userId: widget.userId,
-                        listId: widget.listId,
-                        itemId: item.id,
-                        actualQuantity: item.actualQuantity > 0
-                            ? item.actualQuantity
-                            : item.plannedQuantity,
-                        expiryDate: item.expiryDate,
-                        locationId: loc.id,
-                        locationName: loc.name,
+                  try {
+                    await ref
+                        .read(shoppingServiceProvider)
+                        .updateItemActualDetails(
+                          userId: widget.userId,
+                          listId: widget.listId,
+                          itemId: item.id,
+                          actualQuantity: item.actualQuantity > 0
+                              ? item.actualQuantity
+                              : item.plannedQuantity,
+                          expiryDate: item.expiryDate,
+                          locationId: loc.id,
+                          locationName: loc.name,
+                        );
+                    await _loadPreview();
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Không thể cập nhật vị trí: $e'),
+                          backgroundColor: AppColors.statusDanger,
+                        ),
                       );
-                  await _loadPreview();
+                    }
+                  }
                 },
                 onActualQuantityChanged: (qty) async {
-                  await ref
-                      .read(shoppingRepositoryProvider)
-                      .updateItemActualDetails(
-                        userId: widget.userId,
-                        listId: widget.listId,
-                        itemId: item.id,
-                        actualQuantity: qty,
-                        expiryDate: item.expiryDate,
-                        locationId: item.locationId,
-                        locationName: item.locationName,
+                  try {
+                    await ref
+                        .read(shoppingServiceProvider)
+                        .updateItemActualDetails(
+                          userId: widget.userId,
+                          listId: widget.listId,
+                          itemId: item.id,
+                          actualQuantity: qty,
+                          expiryDate: item.expiryDate,
+                          locationId: item.locationId,
+                          locationName: item.locationName,
+                        );
+                    await _loadPreview();
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Không thể cập nhật số lượng: $e'),
+                          backgroundColor: AppColors.statusDanger,
+                        ),
                       );
-                  await _loadPreview();
+                    }
+                  }
                 },
               );
             }),
@@ -372,13 +404,13 @@ class _ShoppingSyncScreenState extends ConsumerState<ShoppingSyncScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Hệ thống sẽ thực hiện giao dịch nguyên tử (Firestore Transaction):',
-              style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            const Text(
+              'Hệ thống sẽ thực hiện giao dịch nguyên tử (Database Transaction):',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
             ),
             const SizedBox(height: 10),
             Text('• Tạo ${preview.readyItems.length} lô thực phẩm mới (lo_thuc_pham).'),
-            Text('• Ghi ${preview.readyItems.length} biến động nhập kho IN (bien_dong_kho).'),
+            Text('• Ghi ${preview.readyItems.length} biến động nhập kho IMPORT (bien_dong_kho).'),
             Text('• Đánh dấu đã đồng bộ (da_dong_bo_kho = true).'),
             if (preview.unboughtItems.isNotEmpty)
               Text(

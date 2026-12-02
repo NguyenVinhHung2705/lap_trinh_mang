@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'models/shopping_item.dart';
@@ -49,12 +51,45 @@ class ShoppingRepository {
       _customSupabase ?? Supabase.instance.client;
 
   bool _isMockUser(String userId) =>
-      userId.isEmpty || userId.startsWith('mock_') || userId == 'test_user_id';
+      userId.isEmpty ||
+      userId.startsWith('mock_') ||
+      userId.startsWith('guest_') ||
+      userId == 'test_user_id';
 
   final List<ShoppingList> _memoryLists =
       List<ShoppingList>.from(ShoppingMockData.initialLists);
   final Map<String, List<ShoppingItem>> _memoryItems =
-      Map<String, List<ShoppingItem>>.from(ShoppingMockData.initialItems);
+      ShoppingMockData.initialItems.map(
+    (key, value) => MapEntry(key, List<ShoppingItem>.from(value)),
+  );
+  final StreamController<void> _memoryChanges =
+      StreamController<void>.broadcast();
+
+  void _notifyMemoryChanged() {
+    if (!_memoryChanges.isClosed) {
+      _memoryChanges.add(null);
+    }
+  }
+
+  Stream<T> _watchMemory<T>(T Function() snapshot) {
+    late final StreamController<T> controller;
+    StreamSubscription<void>? sub;
+    controller = StreamController<T>(
+      onListen: () {
+        controller.add(snapshot());
+        sub = _memoryChanges.stream.listen((_) {
+          if (!controller.isClosed) {
+            controller.add(snapshot());
+          }
+        });
+      },
+      onCancel: () async {
+        await sub?.cancel();
+        sub = null;
+      },
+    );
+    return controller.stream;
+  }
 
   // ---------------------------------------------------------------------------
   // SHOPPING LIST OPERATIONS (MOD-02-01 / FR-09)
@@ -83,6 +118,7 @@ class ShoppingRepository {
       );
       _memoryLists.insert(0, newList);
       _memoryItems[id] = [];
+      _notifyMemoryChanged();
       return newList;
     }
 
@@ -165,11 +201,13 @@ class ShoppingRepository {
     ShoppingListStatus? status,
   }) {
     if (_isMockUser(userId)) {
-      var lists = List<ShoppingList>.from(_memoryLists);
-      if (status != null) {
-        lists = lists.where((l) => l.status == status).toList();
-      }
-      return Stream.value(lists);
+      return _watchMemory(() {
+        var lists = List<ShoppingList>.from(_memoryLists);
+        if (status != null) {
+          lists = lists.where((l) => l.status == status).toList();
+        }
+        return lists;
+      });
     }
 
     final stream = _supabase
@@ -190,8 +228,7 @@ class ShoppingRepository {
       }
 
       // Sort by createdAt descending
-      filtered.sort((a, b) => (b.createdAt ?? DateTime(2000))
-          .compareTo(a.createdAt ?? DateTime(2000)));
+      filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
       return filtered;
     });
@@ -202,13 +239,14 @@ class ShoppingRepository {
     required String userId,
     required ShoppingList list,
   }) async {
-    if (list.userId != userId) {
+    if (list.userId != userId && !_isMockUser(userId)) {
       throw const ShoppingPermissionException();
     }
     if (_isMockUser(userId)) {
       final idx = _memoryLists.indexWhere((l) => l.id == list.id);
       if (idx != -1) {
         _memoryLists[idx] = list;
+        _notifyMemoryChanged();
       }
       return list;
     }
@@ -227,7 +265,7 @@ class ShoppingRepository {
 
     await _supabase
         .from('danh_sach_mua')
-        .update(list.toMap())
+        .update(list.toSupabaseRow())
         .eq('id', list.id)
         .eq('user_id', userId);
 
@@ -245,6 +283,7 @@ class ShoppingRepository {
     if (_isMockUser(userId)) {
       _memoryLists.removeWhere((l) => l.id == listId);
       _memoryItems.remove(listId);
+      _notifyMemoryChanged();
       return;
     }
 
@@ -327,12 +366,10 @@ class ShoppingRepository {
       );
     }
 
-    final itemData = item.toMap();
+    final itemData = item.toSupabaseRow(userId: userId);
     itemData['danh_sach_id'] = listId;
-    itemData['user_id'] = userId;
-    // Remove the id if empty so the DB generates a UUID
-    if (item.id.isEmpty) {
-      itemData.remove('id');
+    if (item.id.isNotEmpty) {
+      itemData['id'] = item.id;
     }
 
     final result = await _supabase
@@ -404,7 +441,9 @@ class ShoppingRepository {
     required String listId,
   }) {
     if (_isMockUser(userId)) {
-      return Stream.value(List<ShoppingItem>.from(_memoryItems[listId] ?? []));
+      return _watchMemory(
+        () => List<ShoppingItem>.from(_memoryItems[listId] ?? const []),
+      );
     }
 
     return _supabase
@@ -420,11 +459,7 @@ class ShoppingRepository {
               ))
           .toList();
       // Sort by created_at ascending
-      items.sort((a, b) {
-        final aDate = a.createdAt ?? DateTime(2000);
-        final bDate = b.createdAt ?? DateTime(2000);
-        return aDate.compareTo(bDate);
-      });
+      items.sort((a, b) => a.createdAt.compareTo(b.createdAt));
       return items;
     });
   }
@@ -470,7 +505,7 @@ class ShoppingRepository {
 
     await _supabase
         .from('chi_tiet_mua')
-        .update(item.toMap())
+        .update(item.toSupabaseRow(userId: userId))
         .eq('id', item.id)
         .eq('user_id', userId);
 
@@ -654,7 +689,7 @@ class ShoppingRepository {
 
     await _supabase
         .from('chi_tiet_mua')
-        .update(updated.toMap())
+        .update(updated.toSupabaseRow(userId: userId))
         .eq('id', itemId)
         .eq('user_id', userId);
 
@@ -684,6 +719,7 @@ class ShoppingRepository {
           syncedItems: synced,
         );
       }
+      _notifyMemoryChanged();
       return;
     }
 
@@ -693,12 +729,11 @@ class ShoppingRepository {
         .eq('danh_sach_id', listId)
         .eq('user_id', userId);
 
-    final total = (rows as List).length;
+    final total = rows.length;
     var bought = 0;
     var synced = 0;
 
-    for (final row in rows) {
-      final data = row as Map<String, dynamic>;
+    for (final data in rows) {
       if (data['da_mua'] == true || (data['so_luong_da_mua'] as num? ?? 0) > 0) {
         bought++;
       }

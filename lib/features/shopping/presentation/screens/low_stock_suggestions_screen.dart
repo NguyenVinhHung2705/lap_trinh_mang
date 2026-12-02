@@ -25,6 +25,7 @@ class _LowStockSuggestionsScreenState
     extends ConsumerState<LowStockSuggestionsScreen> {
   List<LowStockSuggestion> _suggestions = [];
   bool _isLoading = true;
+  bool _isSubmitting = false;
   String? _error;
 
   @override
@@ -89,10 +90,21 @@ class _LowStockSuggestionsScreenState
                 border: Border(top: BorderSide(color: AppColors.border)),
               ),
               child: ElevatedButton.icon(
-                onPressed: _isLoading ? null : _handleImport,
-                icon: const Icon(Icons.playlist_add, color: Colors.white),
+                onPressed: (_isLoading || _isSubmitting) ? null : _handleImport,
+                icon: _isSubmitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Icon(Icons.playlist_add, color: Colors.white),
                 label: Text(
-                  'Thêm vào danh sách (${_suggestions.where((s) => s.isSelected).length} mục)',
+                  _isSubmitting
+                      ? 'Đang thêm...'
+                      : 'Thêm vào danh sách (${_suggestions.where((s) => s.isSelected).length} mục)',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
@@ -300,18 +312,37 @@ class _LowStockSuggestionsScreenState
   }
 
   Future<void> _handleImport() async {
+    if (_isSubmitting) return;
     final selected = _suggestions.where((s) => s.isSelected).toList();
     if (selected.isEmpty) return;
 
-    final count = await ref
-        .read(shoppingSuggestionsControllerProvider.notifier)
-        .importLowStockSuggestions(
-          userId: widget.userId,
-          listId: widget.listId,
-          suggestions: selected,
-        );
+    setState(() => _isSubmitting = true);
+    try {
+      final count = await ref
+          .read(shoppingSuggestionsControllerProvider.notifier)
+          .importLowStockSuggestions(
+            userId: widget.userId,
+            listId: widget.listId,
+            suggestions: selected,
+          );
 
-    if (mounted) {
+      final state = ref.read(shoppingSuggestionsControllerProvider);
+      if (!mounted) return;
+
+      if (state.hasError || count <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              state.hasError
+                  ? 'Không thể thêm gợi ý sắp hết: ${state.error}'
+                  : 'Không có thực phẩm nào được thêm.',
+            ),
+            backgroundColor: AppColors.statusDanger,
+          ),
+        );
+        return;
+      }
+
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -319,6 +350,10 @@ class _LowStockSuggestionsScreenState
           backgroundColor: AppColors.statusSuccess,
         ),
       );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
     }
   }
 }
