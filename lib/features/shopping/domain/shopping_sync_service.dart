@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 
 import '../data/adapters/pantry_adapter.dart';
 import '../data/models/shopping_item.dart';
@@ -75,7 +75,7 @@ class ShoppingSyncService {
   )? _onLocalPantryImport;
   final SupabaseClient? _customSupabase;
   SupabaseClient get _supabase =>
-      _customSupabase ?? Supabase.instance.client;
+      _customSupabase ?? ServerClient.instance;
 
   bool _isMockUser(String userId) =>
       userId.isEmpty ||

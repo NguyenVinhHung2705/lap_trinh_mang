@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -148,7 +148,7 @@ class ReminderService {
   final MealRepository _mealRepository;
   final LocalNotificationScheduler _scheduler;
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   static const String notificationsTable = 'thong_bao';
 

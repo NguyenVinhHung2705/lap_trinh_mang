@@ -1,6 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' hide AuthException, User;
+import '../../../shared/network/server_client.dart';
 
 import 'models/user_profile.dart';
 
@@ -32,7 +32,7 @@ class AuthRepository {
   final ImagePicker _imagePicker;
 
   FirebaseAuth get _auth => _customAuth ?? FirebaseAuth.instance;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   User? get currentUser {
     try {

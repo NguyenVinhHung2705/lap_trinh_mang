@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 
 import '../../pantry/data/pantry_mock_data.dart';
 import '../../recipe/data/recipe_mock_data.dart';
@@ -118,7 +118,7 @@ class SupabaseRecipeCatalogReader implements RecipeCatalogReader {
       : _customSupabase = supabase;
 
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   @override
   Future<RecipeSummary?> getRecipe(String recipeId) async {
@@ -238,7 +238,7 @@ class SupabaseFoodCatalogReader implements FoodCatalogReader {
       : _customSupabase = supabase;
 
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   static const Map<String, UnitInfo> _builtinUnits = {
     'unit_g': UnitInfo(

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 
 import 'meal_mock_data.dart';
 import 'models/meal.dart';
@@ -46,7 +46,7 @@ class MealRepository {
   MealRepository({SupabaseClient? supabase}) : _customSupabase = supabase;
 
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   static const String mealsTable = 'meals';
   static const String itemsTable = 'meal_items';

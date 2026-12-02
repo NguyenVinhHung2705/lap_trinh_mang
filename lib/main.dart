@@ -15,17 +15,15 @@ import 'features/auth/presentation/providers/auth_providers.dart';
 import 'features/auth/presentation/screens/sign_in_screen.dart';
 import 'shared/theme/app_colors.dart';
 
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'shared/network/server_client.dart';
+import 'shared/network/server_console_dialog.dart';
+
+final GlobalKey<NavigatorState> _appNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-
-  // THÊM:
-  await Supabase.initialize(
-    url: 'https://jqooervaawgfwsvmukav.supabase.co',   
-    anonKey: 'sb_publishable_l7_3SHr60bpr6lIB34GK4A_6TGYM4GI',                 
-  );
+  await ServerClient.initialize();
 
   runApp(const ProviderScope(child: SmartFoodLifeApp()));
 }
@@ -39,14 +37,35 @@ class SmartFoodLifeApp extends ConsumerWidget {
     final authState = ref.watch(authStateProvider);
 
     return MaterialApp(
+      navigatorKey: _appNavigatorKey,
       title: 'Smart Food Life',
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
-        if (!kIsWeb || child == null) return child ?? const SizedBox.shrink();
+        if (child == null) return const SizedBox.shrink();
+        final wrappedChild = Stack(
+          children: [
+            child,
+            Positioned(
+              left: 10,
+              bottom: 66,
+              child: SafeArea(
+                child: ServerStatusPill(
+                  onTap: () {
+                    final navContext = _appNavigatorKey.currentContext;
+                    if (navContext != null) {
+                      ServerConsoleDialog.show(navContext);
+                    }
+                  },
+                ),
+              ),
+            ),
+          ],
+        );
+        if (!kIsWeb) return wrappedChild;
         return LayoutBuilder(
           builder: (context, constraints) {
             // Trên màn hình điện thoại thật thì hiển thị tràn màn hình tự nhiên.
-            if (constraints.maxWidth <= 500) return child;
+            if (constraints.maxWidth <= 500) return wrappedChild;
             return ColoredBox(
               color: const Color(0xFFEAEFEA),
               child: Center(
@@ -63,7 +82,7 @@ class SmartFoodLifeApp extends ConsumerWidget {
                       ],
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: child,
+                    child: wrappedChild,
                   ),
                 ),
               ),

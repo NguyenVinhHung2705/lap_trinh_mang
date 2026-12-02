@@ -1,0 +1,7 @@
+name: smart_food_life_server
+description: Dart Client-Server Command Gateway between Flutter Client and Supabase PostgreSQL.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'

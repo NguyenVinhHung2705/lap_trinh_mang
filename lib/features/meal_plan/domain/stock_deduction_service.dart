@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 
 import '../../pantry/data/pantry_mock_data.dart';
 import '../data/meal_repository.dart';
@@ -109,7 +109,7 @@ class SupabasePantryBatchReader implements PantryBatchReader {
       : _customSupabase = supabase;
 
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   /// Batches without expiry date are usable and sorted last.
   static final DateTime _noExpiry = DateTime(9999, 12, 31);
@@ -201,7 +201,7 @@ class StockDeductionService {
   final MealRepository _mealRepository;
   final PantryBatchReader _batchReader;
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   /// Name of the PostgreSQL function in `supabase/mod04_meal_plan.sql`.
   static const String completeMealRpc = 'complete_meal_fefo';
