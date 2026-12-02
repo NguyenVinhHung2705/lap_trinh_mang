@@ -172,24 +172,50 @@ class _ShoppingModeScreenState extends ConsumerState<ShoppingModeScreen> {
                     final item = filtered[index];
                     return ShoppingModeTile(
                       item: item,
-                      onToggleBought: (isBought) {
-                        ref.read(shoppingServiceProvider).toggleItemBought(
-                              userId: widget.userId,
-                              listId: widget.listId,
-                              itemId: item.id,
-                              isBought: isBought,
+                      onToggleBought: (isBought) async {
+                        try {
+                          await ref
+                              .read(shoppingServiceProvider)
+                              .toggleItemBought(
+                                userId: widget.userId,
+                                listId: widget.listId,
+                                itemId: item.id,
+                                isBought: isBought,
+                              );
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text('Không thể cập nhật trạng thái: $e'),
+                                backgroundColor: AppColors.statusDanger,
+                              ),
                             );
+                          }
+                        }
                       },
-                      onQuantityChanged: (newQty) {
-                        ref.read(shoppingRepositoryProvider).updateItemActualDetails(
-                              userId: widget.userId,
-                              listId: widget.listId,
-                              itemId: item.id,
-                              actualQuantity: newQty,
-                              expiryDate: item.expiryDate,
-                              locationId: item.locationId,
-                              locationName: item.locationName,
+                      onQuantityChanged: (newQty) async {
+                        try {
+                          await ref
+                              .read(shoppingServiceProvider)
+                              .updateItemActualDetails(
+                                userId: widget.userId,
+                                listId: widget.listId,
+                                itemId: item.id,
+                                actualQuantity: newQty,
+                                expiryDate: item.expiryDate,
+                                locationId: item.locationId,
+                                locationName: item.locationName,
+                              );
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text('Không thể cập nhật số lượng: $e'),
+                                backgroundColor: AppColors.statusDanger,
+                              ),
                             );
+                          }
+                        }
                       },
                       onEditDetails: () =>
                           _showItemDetailsModal(context, item),
@@ -245,7 +271,10 @@ class _ShoppingModeScreenState extends ConsumerState<ShoppingModeScreen> {
     );
   }
 
-  void _showItemDetailsModal(BuildContext context, ShoppingItem item) {
+  Future<void> _showItemDetailsModal(
+    BuildContext context,
+    ShoppingItem item,
+  ) async {
     final qtyController = TextEditingController(
       text: (item.actualQuantity > 0
               ? item.actualQuantity
@@ -256,187 +285,206 @@ class _ShoppingModeScreenState extends ConsumerState<ShoppingModeScreen> {
     String? selectedLocationId = item.locationId;
     String? selectedLocationName = item.locationName;
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            final locationsAsync =
-                ref.watch(storageLocationsProvider(widget.userId));
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (ctx, setModalState) {
+              final locationsAsync =
+                  ref.watch(storageLocationsProvider(widget.userId));
 
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                20,
-                20,
-                MediaQuery.of(ctx).viewInsets.bottom + 20,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        item.foodName,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.textPrimary,
+              return Padding(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  20,
+                  20,
+                  MediaQuery.of(ctx).viewInsets.bottom + 20,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          item.foodName,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Actual Quantity
-                  TextField(
-                    controller: qtyController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: 'Số lượng thực mua (${item.unitName}) *',
-                      border: OutlineInputBorder(
-                        borderRadius:
-                            BorderRadius.circular(AppColors.radiusInput),
-                      ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
+                    const SizedBox(height: 12),
 
-                  // Expiry Date Picker
-                  ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(AppColors.radiusInput),
-                      side: const BorderSide(color: AppColors.border),
-                    ),
-                    leading: const Icon(Icons.calendar_today,
-                        color: AppColors.primary),
-                    title: Text(
-                      selectedExpiry != null
-                          ? 'HSD: ${selectedExpiry!.day}/${selectedExpiry!.month}/${selectedExpiry!.year}'
-                          : 'Chọn hạn sử dụng *',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: selectedExpiry != null
-                            ? AppColors.textPrimary
-                            : AppColors.statusWarning,
-                      ),
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      final now = DateTime.now();
-                      final picked = await showDatePicker(
-                        context: context,
-                        initialDate: selectedExpiry ??
-                            now.add(const Duration(days: 7)),
-                        firstDate: now,
-                        lastDate: now.add(const Duration(days: 365 * 3)),
-                      );
-                      if (picked != null) {
-                        setModalState(() => selectedExpiry = picked);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Location Dropdown
-                  locationsAsync.when(
-                    data: (locs) => DropdownButtonFormField<String>(
-                      value: selectedLocationId != null &&
-                              locs.any((l) => l.id == selectedLocationId)
-                          ? selectedLocationId
-                          : null,
+                    // Actual Quantity
+                    TextField(
+                      controller: qtyController,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
-                        labelText: 'Vị trí lưu trữ *',
+                        labelText: 'Số lượng thực mua (${item.unitName}) *',
                         border: OutlineInputBorder(
                           borderRadius:
                               BorderRadius.circular(AppColors.radiusInput),
                         ),
                       ),
-                      items: locs.map((loc) {
-                        return DropdownMenuItem<String>(
-                          value: loc.id,
-                          child: Text(loc.name),
-                        );
-                      }).toList(),
-                      onChanged: (locId) {
-                        if (locId != null) {
-                          final loc = locs.firstWhere((l) => l.id == locId);
-                          setModalState(() {
-                            selectedLocationId = loc.id;
-                            selectedLocationName = loc.name;
-                          });
-                        }
-                      },
                     ),
-                    loading: () => const LinearProgressIndicator(),
-                    error: (_, __) => const Text('Không tải được vị trí kho'),
-                  ),
-                  const SizedBox(height: 20),
+                    const SizedBox(height: 12),
 
-                  // Save Button
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final parsedQty =
-                            double.tryParse(qtyController.text.trim()) ?? 0.0;
-                        if (parsedQty <= 0) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Số lượng thực mua phải lớn hơn 0'),
-                            ),
-                          );
-                          return;
-                        }
-
-                        Navigator.of(ctx).pop();
-                        await ref
-                            .read(shoppingRepositoryProvider)
-                            .updateItemActualDetails(
-                              userId: widget.userId,
-                              listId: widget.listId,
-                              itemId: item.id,
-                              actualQuantity: parsedQty,
-                              expiryDate: selectedExpiry,
-                              locationId: selectedLocationId,
-                              locationName: selectedLocationName,
-                            );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius:
-                              BorderRadius.circular(AppColors.radiusInput),
+                    // Expiry Date Picker
+                    ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(AppColors.radiusInput),
+                        side: const BorderSide(color: AppColors.border),
+                      ),
+                      leading: const Icon(Icons.calendar_today,
+                          color: AppColors.primary),
+                      title: Text(
+                        selectedExpiry != null
+                            ? 'HSD: ${selectedExpiry!.day}/${selectedExpiry!.month}/${selectedExpiry!.year}'
+                            : 'Chọn hạn sử dụng *',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: selectedExpiry != null
+                              ? AppColors.textPrimary
+                              : AppColors.statusWarning,
                         ),
                       ),
-                      child: const Text(
-                        'Lưu chi tiết',
-                        style: TextStyle(
-                            color: Colors.white, fontWeight: FontWeight.bold),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        final now = DateTime.now();
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: selectedExpiry ??
+                              now.add(const Duration(days: 7)),
+                          firstDate: now,
+                          lastDate: now.add(const Duration(days: 365 * 3)),
+                        );
+                        if (picked != null) {
+                          setModalState(() => selectedExpiry = picked);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Location Dropdown
+                    locationsAsync.when(
+                      data: (locs) => DropdownButtonFormField<String>(
+                        key: ValueKey(selectedLocationId),
+                        initialValue: selectedLocationId != null &&
+                                locs.any((l) => l.id == selectedLocationId)
+                            ? selectedLocationId
+                            : null,
+                        decoration: InputDecoration(
+                          labelText: 'Vị trí lưu trữ *',
+                          border: OutlineInputBorder(
+                            borderRadius:
+                                BorderRadius.circular(AppColors.radiusInput),
+                          ),
+                        ),
+                        items: locs.map((loc) {
+                          return DropdownMenuItem<String>(
+                            value: loc.id,
+                            child: Text(loc.name),
+                          );
+                        }).toList(),
+                        onChanged: (locId) {
+                          if (locId != null) {
+                            final loc = locs.firstWhere((l) => l.id == locId);
+                            setModalState(() {
+                              selectedLocationId = loc.id;
+                              selectedLocationName = loc.name;
+                            });
+                          }
+                        },
+                      ),
+                      loading: () => const LinearProgressIndicator(),
+                      error: (_, __) => const Text('Không tải được vị trí kho'),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Save Button
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          final parsedQty =
+                              double.tryParse(qtyController.text.trim()) ?? 0.0;
+                          if (parsedQty <= 0) {
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              const SnackBar(
+                                content:
+                                    Text('Số lượng thực mua phải lớn hơn 0'),
+                              ),
+                            );
+                            return;
+                          }
+
+                          try {
+                            await ref
+                                .read(shoppingServiceProvider)
+                                .updateItemActualDetails(
+                                  userId: widget.userId,
+                                  listId: widget.listId,
+                                  itemId: item.id,
+                                  actualQuantity: parsedQty,
+                                  expiryDate: selectedExpiry,
+                                  locationId: selectedLocationId,
+                                  locationName: selectedLocationName,
+                                );
+                            if (ctx.mounted) {
+                              Navigator.of(ctx).pop();
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Không thể lưu chi tiết: $e'),
+                                  backgroundColor: AppColors.statusDanger,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius:
+                                BorderRadius.circular(AppColors.radiusInput),
+                          ),
+                        ),
+                        child: const Text(
+                          'Lưu chi tiết',
+                          style: TextStyle(
+                              color: Colors.white, fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      qtyController.dispose();
+    }
   }
 }
 

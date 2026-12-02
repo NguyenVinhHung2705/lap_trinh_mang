@@ -25,19 +25,19 @@ class RecipeShortageImportScreen extends ConsumerStatefulWidget {
 
 class _RecipeShortageImportScreenState
     extends ConsumerState<RecipeShortageImportScreen> {
-  late TextEditingController _recipeIdController;
+  String? _selectedRecipeId;
   late TextEditingController _servingsController;
 
   List<FoodShortageItem> _shortages = [];
   bool _isLoading = false;
+  bool _isSubmitting = false;
   String? _error;
   bool _hasSearched = false;
 
   @override
   void initState() {
     super.initState();
-    _recipeIdController =
-        TextEditingController(text: widget.initialRecipeId ?? 'rec_beef_pho');
+    _selectedRecipeId = widget.initialRecipeId;
     _servingsController = TextEditingController(text: '4');
 
     if (widget.initialRecipeId != null) {
@@ -47,16 +47,33 @@ class _RecipeShortageImportScreenState
 
   @override
   void dispose() {
-    _recipeIdController.dispose();
     _servingsController.dispose();
     super.dispose();
   }
 
   Future<void> _loadShortages() async {
-    final recipeId = _recipeIdController.text.trim();
-    final servings = double.tryParse(_servingsController.text.trim()) ?? 1.0;
+    final recipeId = _selectedRecipeId?.trim() ?? '';
+    final servings = double.tryParse(_servingsController.text.trim()) ?? 0.0;
 
-    if (recipeId.isEmpty || servings <= 0) return;
+    if (recipeId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng chọn một công thức nấu ăn.'),
+          backgroundColor: AppColors.statusWarning,
+        ),
+      );
+      return;
+    }
+
+    if (servings <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Số khẩu phần phải lớn hơn 0.'),
+          backgroundColor: AppColors.statusWarning,
+        ),
+      );
+      return;
+    }
 
     setState(() {
       _isLoading = true;
@@ -92,6 +109,9 @@ class _RecipeShortageImportScreenState
 
   @override
   Widget build(BuildContext context) {
+    final recipesAsync =
+        ref.watch(availableRecipesForShortageProvider(widget.userId));
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -109,7 +129,7 @@ class _RecipeShortageImportScreenState
       ),
       body: Column(
         children: [
-          // Input Section: Recipe ID & Servings
+          // Input Section: Recipe Picker & Servings (SHP-UI-002)
           Container(
             color: AppColors.surface,
             padding: const EdgeInsets.all(16),
@@ -119,17 +139,58 @@ class _RecipeShortageImportScreenState
                   children: [
                     Expanded(
                       flex: 3,
-                      child: TextField(
-                        controller: _recipeIdController,
-                        decoration: InputDecoration(
-                          labelText: 'Mã hoặc tên công thức',
-                          hintText: 'rec_beef_pho...',
-                          border: OutlineInputBorder(
-                            borderRadius:
-                                BorderRadius.circular(AppColors.radiusInput),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12),
+                      child: recipesAsync.when(
+                        data: (recipes) {
+                          final effectiveId = recipes.any(
+                                  (r) => r['id']?.toString() == _selectedRecipeId)
+                              ? _selectedRecipeId
+                              : (recipes.isNotEmpty
+                                  ? recipes.first['id']?.toString()
+                                  : null);
+                          if (_selectedRecipeId == null &&
+                              effectiveId != null) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted && _selectedRecipeId == null) {
+                                setState(() => _selectedRecipeId = effectiveId);
+                              }
+                            });
+                          }
+                          return DropdownButtonFormField<String>(
+                            key: ValueKey(effectiveId),
+                            initialValue: effectiveId,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: 'Chọn công thức',
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(
+                                    AppColors.radiusInput),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 12),
+                            ),
+                            items: recipes.map((recipe) {
+                              final rId = recipe['id']?.toString() ?? '';
+                              final rName = recipe['name']?.toString() ??
+                                  recipe['ten']?.toString() ??
+                                  rId;
+                              return DropdownMenuItem<String>(
+                                value: rId,
+                                child: Text(
+                                  rName,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            }).toList(),
+                            onChanged: (val) {
+                              setState(() => _selectedRecipeId = val);
+                            },
+                          );
+                        },
+                        loading: () => const LinearProgressIndicator(),
+                        error: (e, _) => Text(
+                          'Không tải được công thức: $e',
+                          style: const TextStyle(
+                              color: AppColors.statusDanger, fontSize: 12),
                         ),
                       ),
                     ),
@@ -200,10 +261,21 @@ class _RecipeShortageImportScreenState
                 border: Border(top: BorderSide(color: AppColors.border)),
               ),
               child: ElevatedButton.icon(
-                onPressed: _isLoading ? null : _handleImport,
-                icon: const Icon(Icons.add_shopping_cart, color: Colors.white),
+                onPressed: (_isLoading || _isSubmitting) ? null : _handleImport,
+                icon: _isSubmitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Icon(Icons.add_shopping_cart, color: Colors.white),
                 label: Text(
-                  'Thêm vào danh sách mua (${_shortages.where((s) => s.isSelected).length} món)',
+                  _isSubmitting
+                      ? 'Đang thêm...'
+                      : 'Thêm vào danh sách mua (${_shortages.where((s) => s.isSelected).length} món)',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
@@ -394,18 +466,37 @@ class _RecipeShortageImportScreenState
   }
 
   Future<void> _handleImport() async {
+    if (_isSubmitting) return;
     final selected = _shortages.where((s) => s.isSelected).toList();
     if (selected.isEmpty) return;
 
-    final count = await ref
-        .read(shoppingSuggestionsControllerProvider.notifier)
-        .importShortages(
-          userId: widget.userId,
-          listId: widget.listId,
-          shortages: selected,
-        );
+    setState(() => _isSubmitting = true);
+    try {
+      final count = await ref
+          .read(shoppingSuggestionsControllerProvider.notifier)
+          .importShortages(
+            userId: widget.userId,
+            listId: widget.listId,
+            shortages: selected,
+          );
 
-    if (mounted) {
+      final state = ref.read(shoppingSuggestionsControllerProvider);
+      if (!mounted) return;
+
+      if (state.hasError || count <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              state.hasError
+                  ? 'Không thể thêm nguyên liệu thiếu: ${state.error}'
+                  : 'Không có nguyên liệu nào được thêm.',
+            ),
+            backgroundColor: AppColors.statusDanger,
+          ),
+        );
+        return;
+      }
+
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -413,6 +504,10 @@ class _RecipeShortageImportScreenState
           backgroundColor: AppColors.statusSuccess,
         ),
       );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
     }
   }
 }

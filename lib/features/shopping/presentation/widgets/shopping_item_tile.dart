@@ -14,9 +14,9 @@ class ShoppingItemTile extends StatelessWidget {
   });
 
   final ShoppingItem item;
-  final ValueChanged<bool> onToggleBought;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
+  final ValueChanged<bool>? onToggleBought;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +44,9 @@ class ShoppingItemTile extends StatelessWidget {
               scale: 1.1,
               child: Checkbox(
                 value: isBought || isSynced,
-                onChanged: isSynced ? null : (val) => onToggleBought(val ?? false),
+                onChanged: (isSynced || onToggleBought == null)
+                    ? null
+                    : (val) => onToggleBought!(val ?? false),
                 activeColor: isSynced ? AppColors.statusSuccess : AppColors.primary,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(4),
@@ -127,20 +129,22 @@ class ShoppingItemTile extends StatelessWidget {
               ),
             ),
 
-            // Actions (only if unsynced)
-            if (!isSynced) ...[
-              IconButton(
-                icon: const Icon(Icons.edit_outlined, size: 20),
-                color: AppColors.textSecondary,
-                tooltip: 'Sửa mục',
-                onPressed: onEdit,
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline, size: 20),
-                color: AppColors.statusDanger,
-                tooltip: 'Xóa mục',
-                onPressed: onDelete,
-              ),
+            // Actions (only if unsynced and editable)
+            if (!isSynced && (onEdit != null || onDelete != null)) ...[
+              if (onEdit != null)
+                IconButton(
+                  icon: const Icon(Icons.edit_outlined, size: 20),
+                  color: AppColors.textSecondary,
+                  tooltip: 'Sửa mục',
+                  onPressed: onEdit,
+                ),
+              if (onDelete != null)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                  color: AppColors.statusDanger,
+                  tooltip: 'Xóa mục',
+                  onPressed: onDelete,
+                ),
             ],
           ],
         ),
