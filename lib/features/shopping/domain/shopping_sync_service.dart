@@ -59,18 +59,29 @@ class ShoppingSyncService {
     required ShoppingRepository shoppingRepository,
     PantryReader? pantryReader,
     PantrySyncWriter? pantrySyncWriter,
+    Future<void> Function(String userId, List<NewPantryBatchPayload> batches)?
+        onLocalPantryImport,
     SupabaseClient? supabase,
   })  : _repository = shoppingRepository,
-        _pantryReader = pantryReader ?? SupabasePantryAdapter(),
-        _pantrySyncWriter = pantrySyncWriter ?? SupabasePantryAdapter(),
+        _pantrySyncWriter = pantrySyncWriter,
+        _onLocalPantryImport = onLocalPantryImport,
         _customSupabase = supabase;
 
   final ShoppingRepository _repository;
-  final PantryReader _pantryReader;
-  final PantrySyncWriter _pantrySyncWriter;
+  final PantrySyncWriter? _pantrySyncWriter;
+  final Future<void> Function(
+    String userId,
+    List<NewPantryBatchPayload> batches,
+  )? _onLocalPantryImport;
   final SupabaseClient? _customSupabase;
   SupabaseClient get _supabase =>
       _customSupabase ?? Supabase.instance.client;
+
+  bool _isMockUser(String userId) =>
+      userId.isEmpty ||
+      userId.startsWith('mock_') ||
+      userId.startsWith('guest_') ||
+      userId == 'test_user_id';
 
   /// Generates preview of items before executing sync (`MOD-02-07` / `MOD-02-08`).
   Future<ShoppingSyncPreview> previewSync({
@@ -114,13 +125,18 @@ class ShoppingSyncService {
     );
   }
 
-  /// Executes synchronization to pantry using sequential Supabase operations.
+  /// Executes atomic synchronization to pantry.
+  ///
+  /// - Local/Mock mode: validates `isReadyForSync`, forwards batches to local
+  ///   pantry writer/callback, updates items & list counters.
+  /// - Supabase mode: invokes PostgreSQL RPC `sync_shopping_to_pantry` in a
+  ///   single ACID transaction with `SELECT ... FOR UPDATE` row locks.
   Future<ShoppingSyncResult> completeAndSyncAtomic({
     required String userId,
     required String listId,
     bool completeListIfUnboughtRemain = false,
   }) async {
-    if (userId.startsWith('mock_') || userId.startsWith('guest_')) {
+    if (_isMockUser(userId)) {
       final currentList = await _repository.getShoppingList(
         userId: userId,
         listId: listId,
@@ -132,23 +148,70 @@ class ShoppingSyncService {
         userId: userId,
         listId: listId,
       );
-      final candidates = items
-          .where((it) => it.isBought && !it.isSynced && it.actualQuantity > 0)
-          .toList();
+
+      // Partial sync policy (SHP-WF-002): only sync items that pass isReadyForSync
+      final readyItems = items.where((it) => it.isReadyForSync).toList();
+      if (readyItems.isEmpty) {
+        final alreadySynced = items.where((it) => it.isSynced).toList();
+        return ShoppingSyncResult(
+          listId: listId,
+          syncedCount: 0,
+          retainedCount: items.where((it) => !it.isSynced).length,
+          isListCompleted: currentList.isCompleted,
+          syncedItems: alreadySynced,
+          message: 'Tất cả các mục đủ điều kiện đã được đồng bộ trước đó (chống lặp).',
+        );
+      }
+
       final now = DateTime.now();
-      for (final item in candidates) {
+      final payloads = readyItems
+          .map(
+            (item) => NewPantryBatchPayload(
+              foodId: item.foodId,
+              foodName: item.foodName,
+              unitName: item.unitName,
+              locationId: item.locationId!,
+              locationName: item.locationName ?? item.locationId!,
+              categoryName: item.categoryName ?? 'Khác',
+              importDate: item.importDate ?? now,
+              expiryDate: item.expiryDate!,
+              quantity: item.actualQuantity,
+              shoppingItemId: item.id,
+              shoppingListName: currentList.name,
+            ),
+          )
+          .toList();
+
+      if (_onLocalPantryImport != null) {
+        await _onLocalPantryImport(userId, payloads);
+      } else if (_pantrySyncWriter != null) {
+        await _pantrySyncWriter.importBatches(
+          userId: userId,
+          batches: payloads,
+        );
+      }
+
+      final syncedNow = <ShoppingItem>[];
+      for (final item in readyItems) {
+        final updated = item.copyWith(
+          isSynced: true,
+          syncedAt: now,
+          importDate: item.importDate ?? now,
+        );
         await _repository.updateItem(
           userId: userId,
           listId: listId,
-          item: item.copyWith(isSynced: true),
+          item: updated,
         );
+        syncedNow.add(updated);
       }
-      final unboughtCount =
-          items.where((it) => !it.isBought && !it.isSynced).length;
+
+      final remainingUnsynced =
+          items.where((it) => !it.isSynced).length - syncedNow.length;
       final totalSyncedNow =
-          items.where((it) => it.isSynced).length + candidates.length;
+          items.where((it) => it.isSynced).length + syncedNow.length;
       final shouldComplete =
-          unboughtCount == 0 || completeListIfUnboughtRemain;
+          remainingUnsynced <= 0 || completeListIfUnboughtRemain;
 
       await _repository.updateShoppingList(
         userId: userId,
@@ -163,173 +226,64 @@ class ShoppingSyncService {
 
       return ShoppingSyncResult(
         listId: listId,
-        syncedCount: candidates.length,
-        retainedCount: unboughtCount,
+        syncedCount: syncedNow.length,
+        retainedCount: remainingUnsynced < 0 ? 0 : remainingUnsynced,
         isListCompleted: shouldComplete,
-        syncedItems: candidates,
-        message: 'Đã đồng bộ thành công ${candidates.length} mục vào kho.',
+        syncedItems: syncedNow,
+        message: 'Đã đồng bộ thành công ${syncedNow.length} mục vào kho.',
       );
     }
 
-    // --- Real Supabase path: sequential read + writes ---
-
-    // 1. Read list
-    final listRow = await _supabase
-        .from('danh_sach_mua')
-        .select()
-        .eq('id', listId)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-    if (listRow == null) {
-      throw const ShoppingNotFoundException('Danh sách mua sắm không tồn tại.');
-    }
-
-    final currentList = ShoppingList.fromMap(
-      _normalizeMap(listRow),
-      id: listRow['id'] as String,
+    // --- Real Supabase path: Single atomic PostgreSQL RPC transaction ---
+    final itemsBefore = await _repository.getItems(
+      userId: userId,
+      listId: listId,
     );
 
-    // 2. Fetch all items
-    final itemRows = await _supabase
-        .from('chi_tiet_mua')
-        .select()
-        .eq('danh_sach_id', listId)
-        .eq('user_id', userId);
+    final rpcResult = await _supabase.rpc(
+      'sync_shopping_to_pantry',
+      params: {
+        'p_user_id': userId,
+        'p_list_id': listId,
+        'p_complete_if_unbought': completeListIfUnboughtRemain,
+      },
+    );
 
-    final items = (itemRows as List)
-        .map((row) => ShoppingItem.fromMap(
-              _normalizeMap(row as Map<String, dynamic>),
-              id: row['id'] as String,
-            ))
+    final data = rpcResult is Map
+        ? Map<String, dynamic>.from(rpcResult)
+        : <String, dynamic>{};
+
+    final status = data['status'] as String? ?? 'SYNCED';
+    final syncedCount = (data['synced_count'] as num?)?.toInt() ?? 0;
+    final retainedCount = (data['retained_count'] as num?)?.toInt() ?? 0;
+    final isListCompleted = data['is_list_completed'] as bool? ?? false;
+    final syncedIdSet = ((data['synced_item_ids'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toSet();
+
+    final syncedItems = itemsBefore
+        .where((it) => syncedIdSet.contains(it.id))
+        .map((it) => it.copyWith(isSynced: true, syncedAt: DateTime.now()))
         .toList();
 
-    // 3. Filter candidates for sync
-    final candidates = items
-        .where((it) => it.isBought && !it.isSynced && it.actualQuantity > 0)
-        .toList();
-
-    // Idempotency check: If all bought items are already synced
-    if (candidates.isEmpty) {
-      final alreadySynced = items.where((it) => it.isSynced).toList();
+    if (status == 'ALREADY_SYNCED' || syncedCount == 0) {
       return ShoppingSyncResult(
         listId: listId,
         syncedCount: 0,
-        retainedCount: items.where((it) => !it.isSynced).length,
-        isListCompleted: currentList.isCompleted,
-        syncedItems: alreadySynced,
-        message: 'Tất cả các mục mua đã được đồng bộ trước đó (chống lặp).',
+        retainedCount: retainedCount,
+        isListCompleted: isListCompleted,
+        syncedItems: itemsBefore.where((it) => it.isSynced).toList(),
+        message: 'Tất cả các mục đủ điều kiện đã được đồng bộ trước đó (chống lặp).',
       );
     }
-
-    // 4. Validate each candidate item
-    final batchPayloads = <NewPantryBatchPayload>[];
-    final verifiedItems = <ShoppingItem>[];
-    final today = DateTime.now();
-
-    for (final item in candidates) {
-      if (item.actualQuantity <= 0) {
-        throw ShoppingException(
-          'Mục "${item.foodName}" có số lượng thực mua không hợp lệ (phải > 0).',
-        );
-      }
-      if (item.expiryDate == null) {
-        throw ShoppingException(
-          'Mục "${item.foodName}" chưa có hạn sử dụng bắt buộc.',
-        );
-      }
-      if (item.locationId == null || item.locationId!.trim().isEmpty) {
-        throw ShoppingException(
-          'Mục "${item.foodName}" chưa chọn vị trí lưu trữ trong kho.',
-        );
-      }
-
-      final importDate = item.importDate ?? today;
-      batchPayloads.add(
-        NewPantryBatchPayload(
-          foodId: item.foodId,
-          locationId: item.locationId!,
-          importDate: importDate,
-          expiryDate: item.expiryDate!,
-          quantity: item.actualQuantity,
-          shoppingItemId: item.id,
-          shoppingListName: currentList.name,
-        ),
-      );
-      verifiedItems.add(item);
-    }
-
-    // 5. Delegate batch & movement creation to pantry writer contract
-    await _pantrySyncWriter.importBatches(
-      userId: userId,
-      batches: batchPayloads,
-    );
-
-    // 6. Update item sync status on Supabase
-    final now = DateTime.now().toUtc().toIso8601String();
-    for (final item in verifiedItems) {
-      await _supabase
-          .from('chi_tiet_mua')
-          .update({
-            'da_dong_bo_kho': true,
-            'ngay_dong_bo': now,
-          })
-          .eq('id', item.id)
-          .eq('user_id', userId);
-    }
-
-    // 7. Check unbought items retention
-    final unboughtCount =
-        items.where((it) => !it.isBought && !it.isSynced).length;
-    final totalSyncedNow =
-        items.where((it) => it.isSynced).length + verifiedItems.length;
-    final shouldCompleteList =
-        unboughtCount == 0 || completeListIfUnboughtRemain;
-
-    final updatedList = currentList.copyWith(
-      status: shouldCompleteList
-          ? ShoppingListStatus.completed
-          : ShoppingListStatus.open,
-      completedAt: shouldCompleteList ? DateTime.now() : currentList.completedAt,
-      syncedItems: totalSyncedNow,
-    );
-
-    await _supabase
-        .from('danh_sach_mua')
-        .update({
-          'trang_thai': updatedList.status.value,
-          'ngay_hoan_tat': updatedList.completedAt?.toIso8601String(),
-          'so_luong_da_dong_bo_count': totalSyncedNow,
-        })
-        .eq('id', listId)
-        .eq('user_id', userId);
 
     return ShoppingSyncResult(
       listId: listId,
-      syncedCount: verifiedItems.length,
-      retainedCount: unboughtCount,
-      isListCompleted: shouldCompleteList,
-      syncedItems: verifiedItems,
-      message: 'Đã đồng bộ thành công ${verifiedItems.length} mục vào kho.',
+      syncedCount: syncedCount,
+      retainedCount: retainedCount,
+      isListCompleted: isListCompleted,
+      syncedItems: syncedItems,
+      message: 'Đã đồng bộ thành công $syncedCount mục vào kho.',
     );
-  }
-
-  Map<String, Object?> _normalizeMap(Map<String, dynamic> raw) {
-    return raw.map((key, value) {
-      if (value is String) {
-        final dt = DateTime.tryParse(value);
-        if (dt != null &&
-            (key.contains('created_at') ||
-                key.contains('updated_at') ||
-                key.contains('ngay_tao') ||
-                key.contains('ngay_hoan_tat') ||
-                key.contains('ngay_dong_bo') ||
-                key.contains('han_su_dung') ||
-                key.contains('ngay_nhap'))) {
-          return MapEntry(key, dt);
-        }
-      }
-      return MapEntry(key, value);
-    });
   }
 }

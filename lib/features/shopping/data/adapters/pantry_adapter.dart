@@ -96,10 +96,18 @@ class NewPantryBatchPayload {
     required this.quantity,
     required this.shoppingItemId,
     required this.shoppingListName,
+    this.foodName = 'Thực phẩm',
+    this.unitName = 'phần',
+    this.locationName = '',
+    this.categoryName = 'Khác',
   });
 
   final String foodId;
+  final String foodName;
+  final String unitName;
   final String locationId;
+  final String locationName;
+  final String categoryName;
   final DateTime importDate;
   final DateTime expiryDate;
   final double quantity;
@@ -168,12 +176,11 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
           .select()
           .eq('user_id', userId);
 
-      if ((rows as List).isEmpty) {
+      if (rows.isEmpty) {
         return defaultLocations;
       }
 
-      return rows.map((row) {
-        final data = row as Map<String, dynamic>;
+      return rows.map((data) {
         return StorageLocationInfo(
           id: data['id'] as String? ?? '',
           name: data['ten'] as String? ?? 'Vị trí mặc định',
@@ -192,9 +199,8 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
         .from('thuc_pham_global')
         .select();
 
-    if ((rows as List).isNotEmpty) {
-      return rows.map((row) {
-        final data = row as Map<String, dynamic>;
+    if (rows.isNotEmpty) {
+      return rows.map((data) {
         return PantryFoodInfo(
           id: data['id'] as String? ?? '',
           name: data['ten'] as String? ?? 'Thực phẩm',
@@ -209,54 +215,91 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
     return [];
   }
 
+  static double _resolveToBaseFactor({
+    required String id,
+    required String symbol,
+    num? dbFactor,
+  }) {
+    if (dbFactor != null && dbFactor.toDouble() > 0) {
+      return dbFactor.toDouble();
+    }
+    final key = symbol.trim().toLowerCase().isNotEmpty
+        ? symbol.trim().toLowerCase()
+        : id.trim().toLowerCase();
+    switch (key) {
+      case 'kg':
+      case 'unit_kg':
+      case 'l':
+      case 'lít':
+      case 'unit_l':
+        return 1000.0;
+      case 'mg':
+      case 'unit_mg':
+        return 0.001;
+      case 'g':
+      case 'unit_g':
+      case 'ml':
+      case 'unit_ml':
+      default:
+        return 1.0;
+    }
+  }
+
   @override
   Future<List<MeasurementUnitInfo>> getUnits() async {
-    final rows = await _supabase
-        .from('don_vi')
-        .select();
+    try {
+      final rows = await _supabase.from('don_vi').select();
 
-    if ((rows as List).isNotEmpty) {
-      return rows.map((row) {
-        final data = row as Map<String, dynamic>;
-        return MeasurementUnitInfo(
-          id: data['id'] as String? ?? '',
-          name: data['ten'] as String? ?? data['id'] as String? ?? '',
-          symbol: data['ky_hieu'] as String? ?? '',
-          measurementGroup: data['nhom_do_luong'] as String? ?? 'MASS',
-          toBaseFactor: (data['he_so_quy_doi'] as num?)?.toDouble() ?? 1.0,
-        );
-      }).toList();
+      if (rows.isNotEmpty) {
+        return rows.map((data) {
+          final id = data['id'] as String? ?? '';
+          final symbol = data['ky_hieu'] as String? ?? '';
+          return MeasurementUnitInfo(
+            id: id,
+            name: data['ten'] as String? ?? id,
+            symbol: symbol,
+            measurementGroup: data['nhom_do_luong'] as String? ?? 'MASS',
+            toBaseFactor: _resolveToBaseFactor(
+              id: id,
+              symbol: symbol,
+              dbFactor: data['he_so_quy_doi'] as num?,
+            ),
+          );
+        }).toList();
+      }
+    } catch (_) {
+      // Fallback to canonical units below
     }
 
-    // Default canonical fallback units
+    // Default canonical fallback units (base: g=1, ml=1)
     return const [
       MeasurementUnitInfo(
         id: 'kg',
         name: 'Kilôgam',
         symbol: 'kg',
         measurementGroup: 'MASS',
-        toBaseFactor: 1.0,
+        toBaseFactor: 1000.0,
       ),
       MeasurementUnitInfo(
         id: 'g',
         name: 'Gam',
         symbol: 'g',
         measurementGroup: 'MASS',
-        toBaseFactor: 0.001,
+        toBaseFactor: 1.0,
       ),
       MeasurementUnitInfo(
         id: 'l',
         name: 'Lít',
         symbol: 'L',
         measurementGroup: 'VOLUME',
-        toBaseFactor: 1.0,
+        toBaseFactor: 1000.0,
       ),
       MeasurementUnitInfo(
         id: 'ml',
         name: 'Mililít',
         symbol: 'ml',
         measurementGroup: 'VOLUME',
-        toBaseFactor: 0.001,
+        toBaseFactor: 1.0,
       ),
       MeasurementUnitInfo(
         id: 'piece',
@@ -305,44 +348,29 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
       referenceDate.month,
       referenceDate.day,
     );
-    final refKey =
-        '${refMidnight.year.toString().padLeft(4, '0')}-${refMidnight.month.toString().padLeft(2, '0')}-${refMidnight.day.toString().padLeft(2, '0')}';
 
-    // 1. Get all batches for foodId with expiry >= refKey
+    // Sum usable stock directly from non-expired `lo_thuc_pham` lots
+    // (consistent with MOD-01 PantryRepository & MOD-04 complete_meal_fefo).
     final batchRows = await _supabase
         .from('lo_thuc_pham')
-        .select()
+        .select('so_luong, ngay_het_han')
         .eq('user_id', userId)
         .eq('thuc_pham_id', foodId)
-        .gte('ngay_het_han', refKey);
-
-    final usableBatchIds = <String>{};
-    for (final row in (batchRows as List)) {
-      final data = row as Map<String, dynamic>;
-      final batchId = data['id']?.toString();
-      if (batchId != null) {
-        usableBatchIds.add(batchId);
-      }
-    }
-
-    if (usableBatchIds.isEmpty) return 0.0;
-
-    // 2. Query ledger movements for usable batches:
-    // Tồn = SUM(so_luong_nhap) - SUM(so_luong_xuat)
-    final movementRows = await _supabase
-        .from('bien_dong_kho')
-        .select()
-        .eq('user_id', userId)
-        .eq('thuc_pham_id', foodId);
+        .gt('so_luong', 0);
 
     var totalBalance = 0.0;
-    for (final row in (movementRows as List)) {
-      final data = row as Map<String, dynamic>;
-      final batchId = data['ma_lo']?.toString();
-      if (batchId != null && usableBatchIds.contains(batchId)) {
-        final inQty = (data['so_luong_nhap'] as num?)?.toDouble() ?? 0.0;
-        final outQty = (data['so_luong_xuat'] as num?)?.toDouble() ?? 0.0;
-        totalBalance += (inQty - outQty);
+    for (final data in batchRows) {
+      final expRaw = data['ngay_het_han']?.toString();
+      if (expRaw != null && expRaw.isNotEmpty) {
+        final exp = DateTime.tryParse(expRaw);
+        if (exp != null) {
+          final expMidnight = DateTime(exp.year, exp.month, exp.day);
+          if (expMidnight.isBefore(refMidnight)) continue;
+        }
+      }
+      final qty = (data['so_luong'] as num?)?.toDouble() ?? 0.0;
+      if (qty > 0) {
+        totalBalance += qty;
       }
     }
 
@@ -357,17 +385,32 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
     final now = DateTime.now().toUtc().toIso8601String();
 
     for (final b in batches) {
-      // 1. Create lot row (`lo_thuc_pham`)
+      // Ensure food exists in global catalog without overwriting existing entries
+      await _supabase.from('thuc_pham_global').upsert(
+        {
+          'id': b.foodId,
+          'ten': b.foodName,
+          'ten_danh_muc': b.categoryName,
+          'don_vi_co_so': b.unitName,
+        },
+        onConflict: 'id',
+        ignoreDuplicates: true,
+      );
+
+      final resolvedLocation =
+          b.locationName.trim().isNotEmpty ? b.locationName.trim() : b.locationId;
+
+      // 1. Create lot row (`lo_thuc_pham`) with real food name, unit & location
       final batchResult = await _supabase
           .from('lo_thuc_pham')
           .insert({
             'user_id': userId,
             'thuc_pham_id': b.foodId,
-            'ten_thuc_pham': b.shoppingListName,
-            'vi_tri': b.locationId,
+            'ten_thuc_pham': b.foodName,
+            'vi_tri': resolvedLocation,
             'ngay_het_han': b.expiryDate.toIso8601String().substring(0, 10),
             'so_luong': b.quantity,
-            'don_vi': '',
+            'don_vi': b.unitName,
             'ghi_chu': 'Nhập kho từ danh sách mua sắm: ${b.shoppingListName}',
             'created_at': now,
           })
@@ -376,14 +419,14 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
 
       final newBatchId = batchResult['id'] as String;
 
-      // 2. Record ledger movement ('IN')
+      // 2. Record ledger movement ('IMPORT' matches bien_dong_kho CHECK constraint)
       await _supabase.from('bien_dong_kho').insert({
         'user_id': userId,
         'thuc_pham_id': b.foodId,
-        'ten_thuc_pham': b.shoppingListName,
+        'ten_thuc_pham': b.foodName,
         'ma_lo': newBatchId,
         'ma_chi_tiet_mua': b.shoppingItemId,
-        'loai_bien_dong': 'IN',
+        'loai_bien_dong': 'IMPORT',
         'so_luong_nhap': b.quantity,
         'so_luong_xuat': 0.0,
         'ghi_chu': 'Nhập kho từ danh sách mua sắm: ${b.shoppingListName}',
