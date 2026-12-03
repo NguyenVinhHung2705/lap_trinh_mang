@@ -71,13 +71,32 @@ class ServerConfig {
     return uri;
   }
 
-  static Uri toHttpCommandUri(Uri wsUri) {
-    final scheme = wsUri.scheme == 'wss' ? 'https' : 'http';
+  static Uri _deriveEndpointUri(
+    Uri wsUri,
+    String suffix, {
+    required bool asHttp,
+  }) {
+    final scheme = asHttp
+        ? (wsUri.scheme == 'wss' ? 'https' : 'http')
+        : wsUri.scheme;
+    final cleanSuffix = suffix.startsWith('/') ? suffix : '/$suffix';
     final path = wsUri.path.endsWith('/ws')
-        ? '${wsUri.path.substring(0, wsUri.path.length - 3)}/command'
-        : '/command';
-    return wsUri.replace(scheme: scheme, path: path.isEmpty ? '/command' : path);
+        ? '${wsUri.path.substring(0, wsUri.path.length - 3)}$cleanSuffix'
+        : cleanSuffix;
+    return wsUri.replace(
+      scheme: scheme,
+      path: path.isEmpty ? cleanSuffix : path,
+    );
   }
+
+  static Uri toHttpCommandUri(Uri wsUri) =>
+      _deriveEndpointUri(wsUri, '/command', asHttp: true);
+
+  static Uri toLogsWsUri(Uri wsUri) =>
+      _deriveEndpointUri(wsUri, '/logs-ws', asHttp: false);
+
+  static Uri toLogsHttpUri(Uri wsUri) =>
+      _deriveEndpointUri(wsUri, '/logs', asHttp: true);
 }
 
 /// Client gateway giao tiếp với Dart Command Server qua WebSocket (/ws)
@@ -111,6 +130,27 @@ class ServerClient {
   Future<void>? _connectingFuture;
   int _seq = 0;
 
+  WebSocketChannel? _logChannel;
+  StreamSubscription<dynamic>? _logWsSub;
+  Timer? _logRetryTimer;
+  bool _wantsLogStream = false;
+  bool _connectingLogStream = false;
+  int _logViewerCount = 0;
+
+  void acquireLogViewer() {
+    _logViewerCount++;
+    if (_logViewerCount == 1) {
+      unawaited(startServerLogStream());
+    }
+  }
+
+  void releaseLogViewer() {
+    if (_logViewerCount > 0) _logViewerCount--;
+    if (_logViewerCount == 0) {
+      unawaited(stopServerLogStream());
+    }
+  }
+
   final Map<String, Completer<Map<String, dynamic>>> _pending =
       <String, Completer<Map<String, dynamic>>>{};
   final StreamController<String> _tableChangedController =
@@ -120,10 +160,14 @@ class ServerClient {
   final ValueNotifier<String> serverUrlNotifier = ValueNotifier<String>('');
   final ValueNotifier<List<String>> commandLogs =
       ValueNotifier<List<String>>(<String>[]);
+  final ValueNotifier<List<String>> serverStreamLogs =
+      ValueNotifier<List<String>>(<String>[]);
+  final ValueNotifier<String> serverLogStatus = ValueNotifier<String>('idle');
 
   static const int _maxLogs = 200;
 
   String get currentServerUrl => _wsUri.toString();
+  String get logsHttpUrl => ServerConfig.toLogsHttpUri(_wsUri).toString();
   Stream<String> get tableChanges => _tableChangedController.stream;
 
   void _appendLog(String line) {
@@ -140,12 +184,123 @@ class ServerClient {
     commandLogs.value = <String>[];
   }
 
+  void clearServerStreamLogs() {
+    serverStreamLogs.value = <String>[];
+  }
+
   Future<void> updateServerUrl(String newUrl) async {
     await _closeSocket();
+    await _closeLogSocket();
     _wsUri = ServerConfig.normalizeWsUri(newUrl);
     serverUrlNotifier.value = _wsUri.toString();
     _appendLog('[CLIENT] Doi Server URL -> $_wsUri');
     await tryConnect();
+    if (_wantsLogStream) {
+      unawaited(startServerLogStream(forceReconnect: true));
+    }
+  }
+
+  /// Mở kênh `/logs-ws` nhận log trực tiếp từ Dart Command Server.
+  Future<void> startServerLogStream({bool forceReconnect = false}) async {
+    _wantsLogStream = true;
+    serverUrlNotifier.value = _wsUri.toString();
+    if (forceReconnect) {
+      await _closeLogSocket();
+    }
+    if (_logChannel != null && serverLogStatus.value == 'live') return;
+    if (_connectingLogStream) return;
+
+    _logRetryTimer?.cancel();
+    _logRetryTimer = null;
+    _connectingLogStream = true;
+    serverLogStatus.value = 'waking';
+
+    try {
+      final logsWsUri = ServerConfig.toLogsWsUri(_wsUri);
+      final channel = WebSocketChannel.connect(logsWsUri);
+      await channel.ready.timeout(const Duration(seconds: 6));
+      if (!_wantsLogStream) {
+        await channel.sink.close();
+        return;
+      }
+      _logChannel = channel;
+      serverLogStatus.value = 'live';
+
+      _logWsSub = channel.stream.listen(
+        _handleServerLogFrame,
+        onDone: _onServerLogSocketClosed,
+        onError: (_) => _onServerLogSocketClosed(),
+      );
+
+      // Khi Render vừa thức dậy, đồng bộ luôn kênh /ws chính nếu chưa kết nối.
+      if (!isWsConnected.value) {
+        unawaited(tryConnect());
+      }
+    } catch (_) {
+      _onServerLogSocketClosed();
+    } finally {
+      _connectingLogStream = false;
+    }
+  }
+
+  Future<void> stopServerLogStream() async {
+    _wantsLogStream = false;
+    _logRetryTimer?.cancel();
+    _logRetryTimer = null;
+    await _closeLogSocket();
+    serverLogStatus.value = 'idle';
+  }
+
+  Future<void> _closeLogSocket() async {
+    await _logWsSub?.cancel();
+    _logWsSub = null;
+    await _logChannel?.sink.close();
+    _logChannel = null;
+  }
+
+  void _onServerLogSocketClosed() {
+    _logWsSub?.cancel();
+    _logWsSub = null;
+    _logChannel = null;
+    if (!_wantsLogStream) {
+      serverLogStatus.value = 'idle';
+      return;
+    }
+    serverLogStatus.value = 'waking';
+    _logRetryTimer?.cancel();
+    _logRetryTimer = Timer(const Duration(seconds: 3), () {
+      if (_wantsLogStream) {
+        unawaited(startServerLogStream());
+      }
+    });
+  }
+
+  void _handleServerLogFrame(dynamic raw) {
+    if (raw is! String) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final type = decoded['type']?.toString();
+      if (type == 'HISTORY') {
+        final rawLines = decoded['lines'];
+        if (rawLines is List) {
+          final lines = rawLines.map((e) => e.toString()).toList();
+          if (lines.length > _maxLogs) {
+            lines.removeRange(0, lines.length - _maxLogs);
+          }
+          serverStreamLogs.value = lines;
+        }
+      } else if (type == 'LOG') {
+        final line = decoded['line']?.toString();
+        if (line != null && line.isNotEmpty) {
+          final next = List<String>.from(serverStreamLogs.value)..add(line);
+          if (next.length > _maxLogs) {
+            next.removeRange(0, next.length - _maxLogs);
+          }
+          serverStreamLogs.value = next;
+        }
+      }
+    } catch (_) {}
   }
 
   Future<bool> tryConnect() async {
