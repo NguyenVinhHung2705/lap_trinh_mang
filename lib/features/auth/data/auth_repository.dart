@@ -1,6 +1,6 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../shared/network/server_client.dart';
+import '../../../shared/network/tcp_auth.dart';
 
 import 'models/user_profile.dart';
 
@@ -100,8 +100,6 @@ class AuthRepository {
       return credential;
     } on FirebaseAuthException catch (error) {
       throw AuthModuleException(_authMessage(error.code, error.message));
-    } on FirebaseException catch (error) {
-      throw AuthModuleException(_firebaseMessage(error));
     } catch (error) {
       throw AuthModuleException(error.toString());
     }
@@ -311,14 +309,5 @@ class AuthRepository {
         _ => detailMessage != null && detailMessage.isNotEmpty
             ? '$detailMessage (Mã lỗi: $code)'
             : 'Không thể hoàn tất thao tác tài khoản (Mã lỗi: $code). Hãy thử lại.',
-      };
-
-  static String _firebaseMessage(FirebaseException error) =>
-      switch (error.code) {
-        'permission-denied' => 'Bạn không có quyền cập nhật dữ liệu này.',
-        'unauthenticated' => 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
-        'object-not-found' => 'Không tìm thấy tệp ảnh.',
-        'canceled' => 'Đã hủy chọn ảnh.',
-        _ => error.message ?? 'Không thể lưu dữ liệu. Hãy thử lại.',
       };
 }

@@ -1,41 +1,47 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:smart_food_life_server/supabase_gateway.dart';
+import 'package:smart_food_life_server/tcp_data_store.dart';
 
-const String _defaultSupabaseUrl = 'https://jqooervaawgfwsvmukav.supabase.co';
-const String _defaultSupabaseKey =
-    'sb_publishable_l7_3SHr60bpr6lIB34GK4A_6TGYM4GI';
-
-class _ConnectedClient {
+class _ConnectedTcpClient {
   final int id;
-  final WebSocket socket;
-  final String remoteAddress;
+  final Socket socket;
+  final String remoteIp;
+  final int remotePort;
   final Set<String> subscribedTables = <String>{};
+  bool wantsServerLogBroadcast = false;
 
-  _ConnectedClient({
+  _ConnectedTcpClient({
     required this.id,
     required this.socket,
-    required this.remoteAddress,
+    required this.remoteIp,
+    required this.remotePort,
   });
+
+  String get endpoint => '$remoteIp:$remotePort';
+
+  void sendLine(String frameLine) {
+    try {
+      socket.write('$frameLine\n');
+    } catch (_) {}
+  }
 }
 
-class SmartFoodCommandServer {
-  final SupabaseGateway gateway;
+/// Server TCP Socket thuần (`dart:io` ServerSocket + Socket) cho mô hình Client–Server Standalone.
+/// Tuyệt đối KHÔNG sử dụng HTTP, HTTPS, WebSocket hay REST API.
+class SmartFoodTcpServer {
+  final TcpDataStore store;
   final int port;
+  final List<String> _logHistory = <String>[];
+  final Map<int, _ConnectedTcpClient> _clients = <int, _ConnectedTcpClient>{};
 
-  final Map<int, _ConnectedClient> _clients = <int, _ConnectedClient>{};
-  final Set<WebSocket> _logSubscribers = <WebSocket>{};
-  final Queue<String> _logHistory = Queue<String>();
-
-  static const int _maxLogHistory = 300;
+  static const int _maxHistory = 250;
   int _nextClientId = 1;
   int _totalCommands = 0;
 
-  SmartFoodCommandServer({
-    required this.gateway,
+  SmartFoodTcpServer({
+    required this.store,
     required this.port,
   });
 
@@ -44,260 +50,237 @@ class SmartFoodCommandServer {
     final formatted = '[$now] $line';
     stdout.writeln(formatted);
 
-    _logHistory.addLast(formatted);
-    while (_logHistory.length > _maxLogHistory) {
-      _logHistory.removeFirst();
+    _logHistory.add(formatted);
+    if (_logHistory.length > _maxHistory) {
+      _logHistory.removeAt(0);
     }
 
-    final frame = jsonEncode({'type': 'LOG', 'line': formatted});
-    final stale = <WebSocket>[];
-    for (final ws in _logSubscribers) {
-      try {
-        ws.add(frame);
-      } catch (_) {
-        stale.add(ws);
+    final encoded = jsonEncode({'line': formatted});
+    for (final client in _clients.values) {
+      if (client.wantsServerLogBroadcast) {
+        client.sendLine('EVT|log|SERVER_LOG|$encoded');
       }
     }
-    _logSubscribers.removeAll(stale);
+  }
+
+  Future<List<String>> _discoverLocalIpv4() async {
+    final ips = <String>[];
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final nic in interfaces) {
+        for (final addr in nic.addresses) {
+          ips.add('${addr.address} (${nic.name})');
+        }
+      }
+    } catch (_) {}
+    if (ips.isEmpty) {
+      ips.add('127.0.0.1 (Loopback)');
+    }
+    return ips;
   }
 
   Future<void> start() async {
-    final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
-    _log('[SERVER] Server khoi dong tai cong $port...');
-    _log('[SERVER] Ket noi DB Gateway: ${gateway.supabaseUrl}');
-    _log('[SERVER] Endpoints: ws://localhost:$port/ws | POST /command | GET /logs');
+    final serverSocket = await ServerSocket.bind(InternetAddress.anyIPv4, port);
+    final localIps = await _discoverLocalIpv4();
 
-    await for (final request in server) {
-      _addCorsHeaders(request.response);
+    _log('==================================================================');
+    _log('[SERVER] Smart Food Life TCP Socket Server KHOI DONG!');
+    _log('[SERVER] Dia chi IP phuc vu : ${localIps.join(' | ')}');
+    _log('[SERVER] Android Emulator IP  : 10.0.2.2:$port (Localhost: 127.0.0.1:$port)');
+    _log('[SERVER] Socket lang nghe tai : ${serverSocket.address.address}:${serverSocket.port}');
+    _log('[SERVER] Giao thuc truyen nhan: TCP Raw Socket (Goi tin chuoi UTF-8)');
+    _log('[SERVER] Kho du lieu Server   : ${store.storagePath}');
+    _log('==================================================================');
 
-      if (request.method == 'OPTIONS') {
-        request.response.statusCode = HttpStatus.noContent;
-        await request.response.close();
-        continue;
-      }
-
-      final path = request.uri.path;
-
-      if (path == '/ws' && WebSocketTransformer.isUpgradeRequest(request)) {
-        unawaited(_handleClientWebSocket(request));
-        continue;
-      }
-
-      if (path == '/logs-ws' && WebSocketTransformer.isUpgradeRequest(request)) {
-        unawaited(_handleLogWebSocket(request));
-        continue;
-      }
-
-      if (path == '/command' && request.method == 'POST') {
-        unawaited(_handleHttpCommand(request));
-        continue;
-      }
-
-      if (path == '/health') {
-        _sendJson(request.response, HttpStatus.ok, {
-          'status': 'ok',
-          'server': 'SmartFoodLife Dart Command Server',
-          'port': port,
-          'connectedClients': _clients.length,
-          'totalCommands': _totalCommands,
-        });
-        continue;
-      }
-
-      if (path == '/logs' && request.method == 'GET') {
-        _serveLogsPage(request.response);
-        continue;
-      }
-
-      _sendJson(request.response, HttpStatus.notFound, {
-        'error': 'Not Found: $path',
-      });
+    await for (final socket in serverSocket) {
+      unawaited(_handleClientConnection(socket, localIps.first));
     }
   }
 
-  void _addCorsHeaders(HttpResponse response) {
-    response.headers.set('Access-Control-Allow-Origin', '*');
-    response.headers
-        .set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    response.headers
-        .set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  }
-
-  Future<void> _handleClientWebSocket(HttpRequest request) async {
+  Future<void> _handleClientConnection(
+    Socket socket,
+    String primaryServerIp,
+  ) async {
     final clientId = _nextClientId++;
-    final remote =
-        '${request.connectionInfo?.remoteAddress.address ?? 'unknown'}:${request.connectionInfo?.remotePort ?? 0}';
-    final socket = await WebSocketTransformer.upgrade(request);
-    final client = _ConnectedClient(
+    final remoteIp = socket.remoteAddress.address;
+    final remotePort = socket.remotePort;
+    final client = _ConnectedTcpClient(
       id: clientId,
       socket: socket,
-      remoteAddress: remote,
+      remoteIp: remoteIp,
+      remotePort: remotePort,
     );
     _clients[clientId] = client;
 
     _log(
-      '[SERVER] Client #$clientId ket noi WebSocket ($remote) | Tong client: ${_clients.length}',
+      '[SERVER] Tiep nhan ket noi Socket Client #$clientId tu ${client.endpoint} | Tong Client: ${_clients.length}',
     );
 
-    socket.add(
-      jsonEncode({
-        'type': 'WELCOME',
-        'clientId': clientId,
-        'message': 'Connected to Smart Food Life Dart Command Server',
-      }),
-    );
+    final welcomePayload = jsonEncode({
+      'clientId': clientId,
+      'serverIp': primaryServerIp.split(' ').first,
+      'serverPort': port,
+      'clientEndpoint': client.endpoint,
+      'protocol': 'TCP_RAW_SOCKET',
+    });
+    client.sendLine('WELCOME|server|CONNECTED|$welcomePayload');
 
-    socket.listen(
-      (rawMessage) async {
-        await _onWebSocketMessage(client, rawMessage);
-      },
-      onDone: () {
-        _clients.remove(clientId);
-        _log(
-          '[SERVER] Client #$clientId ngat ket noi | Con lai: ${_clients.length}',
+    utf8.decoder
+        .bind(socket)
+        .transform(const LineSplitter())
+        .listen(
+          (line) => _onPacketReceived(client, line),
+          onDone: () {
+            _clients.remove(clientId);
+            _log(
+              '[SERVER] Client #$clientId (${client.endpoint}) dong ket noi Socket | Con lai: ${_clients.length}',
+            );
+          },
+          onError: (Object err) {
+            _clients.remove(clientId);
+            _log(
+              '[SERVER] Client #$clientId (${client.endpoint}) loi Socket: $err',
+            );
+          },
         );
-      },
-      onError: (Object err) {
-        _clients.remove(clientId);
-        _log('[SERVER] Client #$clientId loi socket: $err');
-      },
-    );
   }
 
-  Future<void> _handleLogWebSocket(HttpRequest request) async {
-    final socket = await WebSocketTransformer.upgrade(request);
-    _logSubscribers.add(socket);
+  void _onPacketReceived(_ConnectedTcpClient client, String rawLine) {
+    final trimmed = rawLine.trim();
+    if (trimmed.isEmpty) return;
 
-    socket.add(
-      jsonEncode({
-        'type': 'HISTORY',
-        'lines': _logHistory.toList(),
-      }),
-    );
+    // Frame format: TYPE|REQUEST_ID|COMMAND|JSON_PAYLOAD
+    final firstPipe = trimmed.indexOf('|');
+    if (firstPipe <= 0) {
+      _log(
+        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Goi tin khong hop le: $trimmed',
+      );
+      return;
+    }
+    final secondPipe = trimmed.indexOf('|', firstPipe + 1);
+    final thirdPipe =
+        secondPipe > 0 ? trimmed.indexOf('|', secondPipe + 1) : -1;
+    if (secondPipe < 0 || thirdPipe < 0) {
+      _log(
+        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Sai cu phap khung goi tin: $trimmed',
+      );
+      return;
+    }
 
-    socket.listen(
-      (_) {},
-      onDone: () => _logSubscribers.remove(socket),
-      onError: (_) => _logSubscribers.remove(socket),
-    );
-  }
+    final frameType = trimmed.substring(0, firstPipe);
+    final requestId = trimmed.substring(firstPipe + 1, secondPipe);
+    final command = trimmed.substring(secondPipe + 1, thirdPipe);
+    final jsonPart = trimmed.substring(thirdPipe + 1);
 
-  Future<void> _onWebSocketMessage(
-    _ConnectedClient client,
-    dynamic rawMessage,
-  ) async {
-    if (rawMessage is! String) return;
-
-    Map<String, dynamic> msg;
+    Map<String, dynamic> payload = <String, dynamic>{};
     try {
-      final decoded = jsonDecode(rawMessage);
-      if (decoded is! Map) return;
-      msg = Map<String, dynamic>.from(decoded);
+      final decoded = jsonDecode(jsonPart);
+      if (decoded is Map) {
+        payload = Map<String, dynamic>.from(decoded);
+      }
     } catch (e) {
-      _log('[CLIENT #${client.id} -> SERVER] Loi parse JSON: $e');
+      final errPayload = jsonEncode({
+        'command': command,
+        'error': {'message': 'Loi parse JSON goi tin: $e', 'code': 'BAD_JSON'},
+      });
+      client.sendLine('RES|$requestId|ERR|$errPayload');
       return;
     }
 
-    final type = msg['type']?.toString() ?? 'COMMAND';
-
-    if (type == 'PING') {
-      client.socket.add(jsonEncode({'type': 'PONG'}));
+    if (frameType == 'PING') {
+      client.sendLine('PONG|$requestId|ALIVE|{}');
       return;
     }
 
-    if (type == 'SUBSCRIBE') {
-      final table = msg['table']?.toString() ?? '';
+    if (frameType == 'SUB') {
+      if (command == 'SUBSCRIBE_SERVER_LOGS') {
+        client.wantsServerLogBroadcast = true;
+        client.sendLine(
+          'RES|$requestId|OK|${jsonEncode({'command': command, 'data': {'history': _logHistory}})}',
+        );
+        return;
+      }
+      final table = payload['table']?.toString() ?? '';
       if (table.isNotEmpty) {
         client.subscribedTables.add(table);
         _log(
-          '[CLIENT #${client.id} -> SERVER] CMD: SUBSCRIBE_TABLE | table=$table',
+          '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] GOI TIN NHAN: SUB|$requestId|$command|table=$table',
         );
+        final resLine =
+            'RES|$requestId|OK|${jsonEncode({'command': command, 'table': table})}';
+        client.sendLine(resLine);
         _log(
-          '[SERVER -> CLIENT #${client.id}] RES: SUBSCRIBED | table=$table',
+          '[SERVER -> CLIENT #${client.id} (${client.endpoint})] TRA KET QUA: $resLine',
         );
       }
       return;
     }
 
-    if (type == 'UNSUBSCRIBE') {
-      final table = msg['table']?.toString() ?? '';
+    if (frameType == 'UNSUB') {
+      if (command == 'UNSUBSCRIBE_SERVER_LOGS') {
+        client.wantsServerLogBroadcast = false;
+        return;
+      }
+      final table = payload['table']?.toString() ?? '';
       client.subscribedTables.remove(table);
       return;
     }
 
-    final response = await _processCommand(
-      clientLabel: '#${client.id}',
-      msg: msg,
-    );
-    client.socket.add(jsonEncode(response));
+    _processCommand(client, requestId, command, payload, trimmed);
   }
 
-  Future<void> _handleHttpCommand(HttpRequest request) async {
-    try {
-      final bodyText = await utf8.decoder.bind(request).join();
-      final decoded = jsonDecode(bodyText);
-      if (decoded is! Map) {
-        _sendJson(request.response, HttpStatus.badRequest, {
-          'ok': false,
-          'error': {'message': 'Payload phai la JSON object'},
-        });
-        return;
-      }
-      final msg = Map<String, dynamic>.from(decoded);
-      final remote = request.connectionInfo?.remoteAddress.address ?? 'http';
-      final response = await _processCommand(
-        clientLabel: 'HTTP($remote)',
-        msg: msg,
-      );
-      _sendJson(request.response, HttpStatus.ok, response);
-    } catch (e) {
-      _sendJson(request.response, HttpStatus.badRequest, {
-        'ok': false,
-        'error': {'message': e.toString()},
-      });
-    }
-  }
-
-  Future<Map<String, dynamic>> _processCommand({
-    required String clientLabel,
-    required Map<String, dynamic> msg,
-  }) async {
+  void _processCommand(
+    _ConnectedTcpClient client,
+    String requestId,
+    String command,
+    Map<String, dynamic> payload,
+    String rawPacket,
+  ) {
     _totalCommands++;
-    final requestId = msg['requestId']?.toString() ?? 'req_$_totalCommands';
-    final command = msg['command']?.toString() ?? 'UNKNOWN_COMMAND';
-    final payload = msg['payload'] is Map
-        ? Map<String, dynamic>.from(msg['payload'] as Map)
-        : <String, dynamic>{};
-
     final op = (payload['op'] ?? 'SELECT').toString().toUpperCase();
     final target = payload['rpc']?.toString() ?? payload['table']?.toString() ?? '-';
-    final summary = _summarizePayload(payload);
 
+    final previewRaw =
+        rawPacket.length > 140 ? '${rawPacket.substring(0, 140)}...' : rawPacket;
     _log(
-      '[CLIENT $clientLabel -> SERVER] CMD: $command | op=$op | target=$target$summary',
+      '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] GOI TIN NHAN (#$_totalCommands): $previewRaw',
     );
     _log(
-      '[SERVER -> DB] Thuc thi $op tren $target (req=$requestId)...',
+      '[SERVER XU LY] Thuc thi $op tren $target (req=$requestId)...',
     );
 
     final sw = Stopwatch()..start();
     try {
-      final data = await gateway.execute(payload);
+      final data = store.execute(payload);
       sw.stop();
+
+      final responseJson = jsonEncode({
+        'command': command,
+        'data': data,
+        'elapsedMs': sw.elapsedMilliseconds,
+      });
+      final resFrame = 'RES|$requestId|OK|$responseJson';
+      client.sendLine(resFrame);
 
       final countDesc = data is List
           ? '${data.length} ban ghi'
-          : (data == null ? 'null' : '1 doi tuong/ket qua');
+          : (data == null ? 'null' : '1 ket qua');
       _log(
-        '[SERVER -> CLIENT $clientLabel] RES: OK | cmd=$command | $countDesc | ${sw.elapsedMilliseconds}ms',
+        '[SERVER -> CLIENT #${client.id} (${client.endpoint})] TRA KET QUA: RES|$requestId|OK|$command ($countDesc, ${sw.elapsedMilliseconds}ms)',
       );
 
       final table = payload['table']?.toString();
       if (table != null &&
           table.isNotEmpty &&
-          (op == 'INSERT' || op == 'UPDATE' || op == 'UPSERT' || op == 'DELETE')) {
+          (op == 'INSERT' ||
+              op == 'UPDATE' ||
+              op == 'UPSERT' ||
+              op == 'DELETE')) {
         _broadcastTableChanged(table, op);
-      } else if (op == 'RPC' || payload['rpc'] != null) {
+      } else if (op == 'RPC') {
         final rpcName = payload['rpc']?.toString() ?? '';
         if (rpcName == 'complete_meal_fefo' ||
             rpcName == 'sync_shopping_to_pantry' ||
@@ -305,179 +288,67 @@ class SmartFoodCommandServer {
           _broadcastTableChanged('meals', 'RPC:$rpcName');
           _broadcastTableChanged('lo_thuc_pham', 'RPC:$rpcName');
           _broadcastTableChanged('bien_dong_kho', 'RPC:$rpcName');
-          _broadcastTableChanged('shopping_items', 'RPC:$rpcName');
+          _broadcastTableChanged('chi_tiet_mua', 'RPC:$rpcName');
         }
       }
-
-      return {
-        'type': 'RESPONSE',
-        'requestId': requestId,
-        'command': command,
-        'ok': true,
-        'data': data,
-        'elapsedMs': sw.elapsedMilliseconds,
-      };
-    } on DatabaseGatewayException catch (e) {
+    } on TcpStoreException catch (e) {
       sw.stop();
+      final errFrame = 'RES|$requestId|ERR|${jsonEncode({
+            'command': command,
+            'error': e.toJson(),
+            'elapsedMs': sw.elapsedMilliseconds,
+          })}';
+      client.sendLine(errFrame);
       _log(
-        '[SERVER -> CLIENT $clientLabel] RES: ERROR(${e.code ?? e.statusCode}) | cmd=$command | ${e.message}',
+        '[SERVER -> CLIENT #${client.id} (${client.endpoint})] TRA KET QUA: RES|$requestId|ERR(${e.code})|${e.message}',
       );
-      return {
-        'type': 'RESPONSE',
-        'requestId': requestId,
-        'command': command,
-        'ok': false,
-        'error': e.toJson(),
-        'elapsedMs': sw.elapsedMilliseconds,
-      };
     } catch (e) {
       sw.stop();
+      final errFrame = 'RES|$requestId|ERR|${jsonEncode({
+            'command': command,
+            'error': {'message': e.toString(), 'code': 'SERVER_ERROR'},
+            'elapsedMs': sw.elapsedMilliseconds,
+          })}';
+      client.sendLine(errFrame);
       _log(
-        '[SERVER -> CLIENT $clientLabel] RES: INTERNAL_ERROR | cmd=$command | $e',
+        '[SERVER -> CLIENT #${client.id} (${client.endpoint})] TRA KET QUA: RES|$requestId|ERR(SERVER_ERROR)|$e',
       );
-      return {
-        'type': 'RESPONSE',
-        'requestId': requestId,
-        'command': command,
-        'ok': false,
-        'error': {'message': e.toString(), 'code': 'SERVER_ERROR'},
-        'elapsedMs': sw.elapsedMilliseconds,
-      };
     }
-  }
-
-  String _summarizePayload(Map<String, dynamic> payload) {
-    final parts = <String>[];
-    final filters = payload['filters'];
-    if (filters is List && filters.isNotEmpty) {
-      final fDesc = filters
-          .take(3)
-          .map((f) {
-            if (f is! Map) return '';
-            if (f['op'] == 'or') return 'or(...)';
-            return '${f['col']}=${f['op']}.${f['val']}';
-          })
-          .where((s) => s.isNotEmpty)
-          .join(', ');
-      if (fDesc.isNotEmpty) parts.add('filter=[$fDesc]');
-    }
-    final params = payload['params'];
-    if (params is Map && params.isNotEmpty) {
-      parts.add('paramsKeys=${params.keys.join(',')}');
-    }
-    return parts.isEmpty ? '' : ' | ${parts.join(' | ')}';
   }
 
   void _broadcastTableChanged(String table, String reason) {
-    int notified = 0;
-    final event = jsonEncode({
-      'type': 'TABLE_CHANGED',
+    var notified = 0;
+    final eventJson = jsonEncode({
       'table': table,
       'reason': reason,
       'timestamp': DateTime.now().toIso8601String(),
     });
+    final evtFrame = 'EVT|broadcast|TABLE_CHANGED|$eventJson';
     for (final client in _clients.values) {
       if (client.subscribedTables.contains(table)) {
-        try {
-          client.socket.add(event);
-          notified++;
-        } catch (_) {}
+        client.sendLine(evtFrame);
+        notified++;
       }
     }
     if (notified > 0) {
       _log(
-        '[SERVER -> $notified CLIENT] EVENT: TABLE_CHANGED($table) do $reason',
+        '[SERVER -> $notified CLIENT] BROADCAST: EVT|broadcast|TABLE_CHANGED|$table ($reason)',
       );
     }
   }
-
-  void _sendJson(HttpResponse response, int statusCode, Object data) {
-    response.statusCode = statusCode;
-    response.headers.contentType = ContentType.json;
-    response.write(jsonEncode(data));
-    response.close();
-  }
-
-  void _serveLogsPage(HttpResponse response) {
-    response.statusCode = HttpStatus.ok;
-    response.headers.contentType = ContentType.html;
-    response.write(_logsHtml);
-    response.close();
-  }
-
-  static const String _logsHtml = '''<!DOCTYPE html>
-<html lang="vi">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Smart Food Life - Dart Command Server Monitor</title>
-<style>
-  body { background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin: 0; padding: 20px; }
-  .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; padding-bottom: 12px; margin-bottom: 16px; }
-  .title { font-size: 18px; font-weight: 700; color: #34d399; }
-  .badge { background: #064e3b; color: #6ee7b7; padding: 4px 10px; border-radius: 999px; font-size: 12px; }
-  #logbox { background: #020617; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; height: 78vh; overflow-y: auto; font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
-  .cmd { color: #38bdf8; }
-  .db { color: #fbbf24; }
-  .ok { color: #4ade80; }
-  .err { color: #f87171; }
-  .srv { color: #c084fc; }
-</style>
-</head>
-<body>
-  <div class="header">
-    <div class="title">Smart Food Life &bull; Dart Command Server Live Console</div>
-    <div id="status" class="badge">Dang ket noi...</div>
-  </div>
-  <div id="logbox"></div>
-  <script>
-    const box = document.getElementById('logbox');
-    const statusEl = document.getElementById('status');
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(proto + '//' + location.host + '/logs-ws');
-
-    function appendLine(line) {
-      const div = document.createElement('div');
-      if (line.includes('-> SERVER] CMD:')) div.className = 'cmd';
-      else if (line.includes('[SERVER -> DB]')) div.className = 'db';
-      else if (line.includes('RES: ERROR') || line.includes('INTERNAL_ERROR')) div.className = 'err';
-      else if (line.includes('RES: OK') || line.includes('RES: SUBSCRIBED')) div.className = 'ok';
-      else if (line.includes('[SERVER]')) div.className = 'srv';
-      div.textContent = line;
-      box.appendChild(div);
-      box.scrollTop = box.scrollHeight;
-    }
-
-    ws.onopen = () => { statusEl.textContent = 'LIVE (WebSocket Connected)'; };
-    ws.onclose = () => { statusEl.textContent = 'DISCONNECTED'; };
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'HISTORY') msg.lines.forEach(appendLine);
-      if (msg.type === 'LOG') appendLine(msg.line);
-    };
-  </script>
-</body>
-</html>''';
 }
 
 Future<void> main(List<String> args) async {
-  final portStr =
-      Platform.environment['PORT'] ?? const String.fromEnvironment('PORT', defaultValue: '8080');
-  final port = int.tryParse(portStr) ?? 8080;
+  var port = 9000;
+  if (args.isNotEmpty) {
+    port = int.tryParse(args.first) ?? 9000;
+  } else if (Platform.environment.containsKey('PORT')) {
+    port = int.tryParse(Platform.environment['PORT']!) ?? 9000;
+  }
 
-  final supabaseUrl =
-      Platform.environment['SUPABASE_URL'] ?? _defaultSupabaseUrl;
-  final supabaseKey =
-      Platform.environment['SUPABASE_KEY'] ?? _defaultSupabaseKey;
-
-  final gateway = SupabaseGateway(
-    supabaseUrl: supabaseUrl,
-    supabaseKey: supabaseKey,
-  );
-  final server = SmartFoodCommandServer(
-    gateway: gateway,
-    port: port,
-  );
-
+  final storagePath =
+      Platform.environment['DB_PATH'] ?? 'server/data/database.json';
+  final store = TcpDataStore(storagePath: storagePath);
+  final server = SmartFoodTcpServer(store: store, port: port);
   await server.start();
 }

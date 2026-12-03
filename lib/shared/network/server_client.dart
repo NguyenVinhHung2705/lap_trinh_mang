@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
-import 'package:web_socket_channel/web_socket_channel.dart';
 
-/// Ngoại lệ tương thích với hợp đồng lỗi cũ khi server/database trả lỗi.
+/// Ngoại lệ chuẩn tương thích với toàn bộ module khi Server/Store báo lỗi.
 class PostgrestException implements Exception {
   final String message;
   final String? code;
@@ -21,7 +20,7 @@ class PostgrestException implements Exception {
 
   factory PostgrestException.fromJson(Map<String, dynamic> json) {
     return PostgrestException(
-      message: json['message']?.toString() ?? 'Lỗi từ Server',
+      message: json['message']?.toString() ?? 'Lỗi từ TCP Server',
       code: json['code']?.toString(),
       details: json['details'],
       hint: json['hint']?.toString(),
@@ -33,131 +32,75 @@ class PostgrestException implements Exception {
       'PostgrestException(message: $message, code: $code, details: $details, hint: $hint)';
 }
 
-/// Giữ tương thích type cũ trong toàn bộ repository & unit test.
+/// Giữ tương thích chữ ký constructor ở toàn bộ 5 module & unit test.
 typedef SupabaseClient = ServerClient;
 
-/// Cấu hình địa chỉ Dart Command Server.
+/// Cấu hình địa chỉ IP và TCP Socket Port của Dart Server (Standalone).
 class ServerConfig {
-  static const String _envServerUrl = String.fromEnvironment(
-    'SERVER_URL',
+  static const String _envHost = String.fromEnvironment(
+    'SERVER_HOST',
     defaultValue: '',
   );
+  static const int _envPort = int.fromEnvironment(
+    'SERVER_PORT',
+    defaultValue: 9000,
+  );
 
-  static String defaultServerUrl() {
-    if (_envServerUrl.isNotEmpty) return _envServerUrl;
-    if (kIsWeb) {
-      return 'ws://localhost:8080/ws';
+  static String defaultHost() {
+    if (_envHost.isNotEmpty) return _envHost;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return '10.0.2.2';
     }
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      return 'ws://10.0.2.2:8080/ws';
-    }
-    return 'ws://localhost:8080/ws';
+    return '127.0.0.1';
   }
 
-  static Uri normalizeWsUri(String rawUrl) {
-    var trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) trimmed = defaultServerUrl();
-    if (trimmed.startsWith('http://')) {
-      trimmed = 'ws://${trimmed.substring(7)}';
-    } else if (trimmed.startsWith('https://')) {
-      trimmed = 'wss://${trimmed.substring(8)}';
-    } else if (!trimmed.startsWith('ws://') && !trimmed.startsWith('wss://')) {
-      trimmed = 'ws://$trimmed';
-    }
-    final uri = Uri.parse(trimmed);
-    if (uri.path.isEmpty || uri.path == '/') {
-      return uri.replace(path: '/ws');
-    }
-    return uri;
-  }
-
-  static Uri _deriveEndpointUri(
-    Uri wsUri,
-    String suffix, {
-    required bool asHttp,
-  }) {
-    final scheme = asHttp
-        ? (wsUri.scheme == 'wss' ? 'https' : 'http')
-        : wsUri.scheme;
-    final cleanSuffix = suffix.startsWith('/') ? suffix : '/$suffix';
-    final path = wsUri.path.endsWith('/ws')
-        ? '${wsUri.path.substring(0, wsUri.path.length - 3)}$cleanSuffix'
-        : cleanSuffix;
-    return wsUri.replace(
-      scheme: scheme,
-      path: path.isEmpty ? cleanSuffix : path,
-    );
-  }
-
-  static Uri toHttpCommandUri(Uri wsUri) =>
-      _deriveEndpointUri(wsUri, '/command', asHttp: true);
-
-  static Uri toLogsWsUri(Uri wsUri) =>
-      _deriveEndpointUri(wsUri, '/logs-ws', asHttp: false);
-
-  static Uri toLogsHttpUri(Uri wsUri) =>
-      _deriveEndpointUri(wsUri, '/logs', asHttp: true);
+  static int defaultPort() => _envPort > 0 ? _envPort : 9000;
 }
 
-/// Client gateway giao tiếp với Dart Command Server qua WebSocket (/ws)
-/// và HTTP fallback (POST /command). Không gọi trực tiếp DB từ Flutter.
+/// Client TCP Raw Socket (`dart:io` Socket) kết nối trực tiếp tới Dart Server.
+/// Tuyệt đối không dùng HTTP, HTTPS, WebSocket hay REST API.
 class ServerClient {
   ServerClient({
-    String? serverUrl,
-    http.Client? httpClient,
-  })  : _wsUri = ServerConfig.normalizeWsUri(
-          serverUrl ?? ServerConfig.defaultServerUrl(),
-        ),
-        _httpClient = httpClient ?? http.Client();
+    String? host,
+    int? port,
+  })  : _host = (host != null && host.trim().isNotEmpty)
+            ? host.trim()
+            : ServerConfig.defaultHost(),
+        _port = (port != null && port > 0) ? port : ServerConfig.defaultPort();
 
   static ServerClient? _instance;
 
   static ServerClient get instance => _instance ??= ServerClient();
 
-  /// Khởi tạo singleton Client và thử mở kết nối WebSocket tới Server.
-  static Future<ServerClient> initialize({String? serverUrl}) async {
-    final client = ServerClient(serverUrl: serverUrl);
+  static Future<ServerClient> initialize({String? host, int? port}) async {
+    final client = ServerClient(host: host, port: port);
     _instance = client;
     await client.tryConnect();
     return client;
   }
 
-  Uri _wsUri;
-  final http.Client _httpClient;
+  String _host;
+  int _port;
 
-  WebSocketChannel? _channel;
-  StreamSubscription<dynamic>? _wsSub;
-  Future<void>? _connectingFuture;
+  Socket? _socket;
+  StreamSubscription<String>? _lineSub;
+  Future<bool>? _connectingFuture;
   int _seq = 0;
 
-  WebSocketChannel? _logChannel;
-  StreamSubscription<dynamic>? _logWsSub;
-  Timer? _logRetryTimer;
-  bool _wantsLogStream = false;
-  bool _connectingLogStream = false;
   int _logViewerCount = 0;
-
-  void acquireLogViewer() {
-    _logViewerCount++;
-    if (_logViewerCount == 1) {
-      unawaited(startServerLogStream());
-    }
-  }
-
-  void releaseLogViewer() {
-    if (_logViewerCount > 0) _logViewerCount--;
-    if (_logViewerCount == 0) {
-      unawaited(stopServerLogStream());
-    }
-  }
+  bool _wantsLogStream = false;
 
   final Map<String, Completer<Map<String, dynamic>>> _pending =
       <String, Completer<Map<String, dynamic>>>{};
+  final Set<String> _activeSubscriptions = <String>{};
   final StreamController<String> _tableChangedController =
       StreamController<String>.broadcast();
 
-  final ValueNotifier<bool> isWsConnected = ValueNotifier<bool>(false);
-  final ValueNotifier<String> serverUrlNotifier = ValueNotifier<String>('');
+  final ValueNotifier<bool> isConnected = ValueNotifier<bool>(false);
+  ValueNotifier<bool> get isWsConnected => isConnected;
+
+  final ValueNotifier<String> endpointNotifier = ValueNotifier<String>('');
+  final ValueNotifier<String> serverInfoNotifier = ValueNotifier<String>('');
   final ValueNotifier<List<String>> commandLogs =
       ValueNotifier<List<String>>(<String>[]);
   final ValueNotifier<List<String>> serverStreamLogs =
@@ -166,8 +109,9 @@ class ServerClient {
 
   static const int _maxLogs = 200;
 
-  String get currentServerUrl => _wsUri.toString();
-  String get logsHttpUrl => ServerConfig.toLogsHttpUri(_wsUri).toString();
+  String get host => _host;
+  int get port => _port;
+  String get currentEndpoint => '$_host:$_port';
   Stream<String> get tableChanges => _tableChangedController.stream;
 
   void _appendLog(String line) {
@@ -188,164 +132,94 @@ class ServerClient {
     serverStreamLogs.value = <String>[];
   }
 
-  Future<void> updateServerUrl(String newUrl) async {
-    await _closeSocket();
-    await _closeLogSocket();
-    _wsUri = ServerConfig.normalizeWsUri(newUrl);
-    serverUrlNotifier.value = _wsUri.toString();
-    _appendLog('[CLIENT] Doi Server URL -> $_wsUri');
-    await tryConnect();
-    if (_wantsLogStream) {
-      unawaited(startServerLogStream(forceReconnect: true));
+  Future<bool> updateEndpoint(String newHost, int newPort) async {
+    await close();
+    final trimmed = newHost.trim();
+    if (trimmed.isNotEmpty) _host = trimmed;
+    if (newPort > 0 && newPort <= 65535) _port = newPort;
+    endpointNotifier.value = '$_host:$_port';
+    _appendLog('[CLIENT] Doi dia chi TCP Socket -> $_host:$_port');
+    final ok = await tryConnect();
+    if (ok && _wantsLogStream) {
+      await _subscribeServerLogs();
     }
-  }
-
-  /// Mở kênh `/logs-ws` nhận log trực tiếp từ Dart Command Server.
-  Future<void> startServerLogStream({bool forceReconnect = false}) async {
-    _wantsLogStream = true;
-    serverUrlNotifier.value = _wsUri.toString();
-    if (forceReconnect) {
-      await _closeLogSocket();
-    }
-    if (_logChannel != null && serverLogStatus.value == 'live') return;
-    if (_connectingLogStream) return;
-
-    _logRetryTimer?.cancel();
-    _logRetryTimer = null;
-    _connectingLogStream = true;
-    serverLogStatus.value = 'waking';
-
-    try {
-      final logsWsUri = ServerConfig.toLogsWsUri(_wsUri);
-      final channel = WebSocketChannel.connect(logsWsUri);
-      await channel.ready.timeout(const Duration(seconds: 6));
-      if (!_wantsLogStream) {
-        await channel.sink.close();
-        return;
-      }
-      _logChannel = channel;
-      serverLogStatus.value = 'live';
-
-      _logWsSub = channel.stream.listen(
-        _handleServerLogFrame,
-        onDone: _onServerLogSocketClosed,
-        onError: (_) => _onServerLogSocketClosed(),
-      );
-
-      // Khi Render vừa thức dậy, đồng bộ luôn kênh /ws chính nếu chưa kết nối.
-      if (!isWsConnected.value) {
-        unawaited(tryConnect());
-      }
-    } catch (_) {
-      _onServerLogSocketClosed();
-    } finally {
-      _connectingLogStream = false;
-    }
-  }
-
-  Future<void> stopServerLogStream() async {
-    _wantsLogStream = false;
-    _logRetryTimer?.cancel();
-    _logRetryTimer = null;
-    await _closeLogSocket();
-    serverLogStatus.value = 'idle';
-  }
-
-  Future<void> _closeLogSocket() async {
-    await _logWsSub?.cancel();
-    _logWsSub = null;
-    await _logChannel?.sink.close();
-    _logChannel = null;
-  }
-
-  void _onServerLogSocketClosed() {
-    _logWsSub?.cancel();
-    _logWsSub = null;
-    _logChannel = null;
-    if (!_wantsLogStream) {
-      serverLogStatus.value = 'idle';
-      return;
-    }
-    serverLogStatus.value = 'waking';
-    _logRetryTimer?.cancel();
-    _logRetryTimer = Timer(const Duration(seconds: 3), () {
-      if (_wantsLogStream) {
-        unawaited(startServerLogStream());
-      }
-    });
-  }
-
-  void _handleServerLogFrame(dynamic raw) {
-    if (raw is! String) return;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      final type = decoded['type']?.toString();
-      if (type == 'HISTORY') {
-        final rawLines = decoded['lines'];
-        if (rawLines is List) {
-          final lines = rawLines.map((e) => e.toString()).toList();
-          if (lines.length > _maxLogs) {
-            lines.removeRange(0, lines.length - _maxLogs);
-          }
-          serverStreamLogs.value = lines;
-        }
-      } else if (type == 'LOG') {
-        final line = decoded['line']?.toString();
-        if (line != null && line.isNotEmpty) {
-          final next = List<String>.from(serverStreamLogs.value)..add(line);
-          if (next.length > _maxLogs) {
-            next.removeRange(0, next.length - _maxLogs);
-          }
-          serverStreamLogs.value = next;
-        }
-      }
-    } catch (_) {}
+    return ok;
   }
 
   Future<bool> tryConnect() async {
-    serverUrlNotifier.value = _wsUri.toString();
-    if (_channel != null && isWsConnected.value) return true;
-    if (_connectingFuture != null) {
-      await _connectingFuture;
-      return isWsConnected.value;
-    }
+    endpointNotifier.value = '$_host:$_port';
+    if (_socket != null && isConnected.value) return true;
+    if (_connectingFuture != null) return _connectingFuture!;
 
-    final completer = Completer<void>();
-    _connectingFuture = completer.future;
+    final future = _connectInternal();
+    _connectingFuture = future;
     try {
-      final channel = WebSocketChannel.connect(_wsUri);
-      await channel.ready.timeout(const Duration(seconds: 3));
-      _channel = channel;
-      isWsConnected.value = true;
-      _appendLog('[CLIENT -> SERVER] WebSocket connected: $_wsUri');
-
-      _wsSub = channel.stream.listen(
-        _handleWsMessage,
-        onDone: () => _handleSocketClosed('Socket closed'),
-        onError: (Object err) => _handleSocketClosed('Socket error: $err'),
-      );
-    } catch (e) {
-      isWsConnected.value = false;
-      _channel = null;
-      _appendLog('[CLIENT] WebSocket chua ket noi duoc ($e) -> dung HTTP fallback');
+      return await future;
     } finally {
       _connectingFuture = null;
-      if (!completer.isCompleted) completer.complete();
     }
-    return isWsConnected.value;
   }
 
-  void _handleSocketClosed(String reason) {
-    isWsConnected.value = false;
-    _wsSub?.cancel();
-    _wsSub = null;
-    _channel = null;
+  Future<bool> _connectInternal() async {
+    if (_wantsLogStream) {
+      serverLogStatus.value = 'connecting';
+    }
+    try {
+      final socket = await Socket.connect(
+        _host,
+        _port,
+        timeout: const Duration(seconds: 3),
+      );
+      _socket = socket;
+      isConnected.value = true;
+      _appendLog('[CLIENT -> SERVER] Mo ket noi TCP Socket toi $_host:$_port');
+
+      _lineSub = utf8.decoder
+          .bind(socket)
+          .transform(const LineSplitter())
+          .listen(
+            _handleTcpLine,
+            onDone: () => _handleDisconnect('Server dong Socket'),
+            onError: (Object e) => _handleDisconnect('Loi Socket: $e'),
+          );
+
+      for (final table in _activeSubscriptions.toList()) {
+        final reqId = 'sub_${++_seq}';
+        final frame =
+            'SUB|$reqId|SUBSCRIBE_TABLE|${jsonEncode({'table': table})}';
+        _sendRawFrame(frame);
+        _appendLog('[CLIENT -> SERVER] GUI: $frame');
+      }
+
+      if (_wantsLogStream) {
+        unawaited(_subscribeServerLogs());
+      }
+      return true;
+    } catch (e) {
+      isConnected.value = false;
+      _socket = null;
+      if (_wantsLogStream) {
+        serverLogStatus.value = 'disconnected';
+      }
+      _appendLog('[CLIENT] Chua ket noi duoc $_host:$_port ($e)');
+      return false;
+    }
+  }
+
+  void _handleDisconnect(String reason) {
+    isConnected.value = false;
+    serverInfoNotifier.value = '';
+    if (_wantsLogStream) {
+      serverLogStatus.value = 'disconnected';
+    }
+    _lineSub?.cancel();
+    _lineSub = null;
+    _socket = null;
 
     if (_pending.isNotEmpty) {
       final err = PostgrestException(
-        message: 'Mat ket noi WebSocket toi Server ($reason)',
-        code: 'WS_DISCONNECTED',
+        message: 'Mat ket noi TCP Socket toi Server ($reason)',
+        code: 'TCP_DISCONNECTED',
       );
       for (final c in _pending.values) {
         if (!c.isCompleted) c.completeError(err);
@@ -354,43 +228,143 @@ class ServerClient {
     }
   }
 
-  Future<void> _closeSocket() async {
-    isWsConnected.value = false;
-    await _wsSub?.cancel();
-    _wsSub = null;
-    await _channel?.sink.close();
-    _channel = null;
+  Future<void> close() async {
+    isConnected.value = false;
+    serverInfoNotifier.value = '';
+    serverLogStatus.value = 'idle';
+    await _lineSub?.cancel();
+    _lineSub = null;
+    await _socket?.close();
+    _socket?.destroy();
+    _socket = null;
   }
 
-  void _handleWsMessage(dynamic raw) {
-    if (raw is! String) return;
+  void _handleTcpLine(String rawLine) {
+    final trimmed = rawLine.trim();
+    if (trimmed.isEmpty) return;
+
+    final firstPipe = trimmed.indexOf('|');
+    final secondPipe =
+        firstPipe > 0 ? trimmed.indexOf('|', firstPipe + 1) : -1;
+    final thirdPipe =
+        secondPipe > 0 ? trimmed.indexOf('|', secondPipe + 1) : -1;
+    if (firstPipe <= 0 || secondPipe < 0 || thirdPipe < 0) return;
+
+    final frameType = trimmed.substring(0, firstPipe);
+    final reqId = trimmed.substring(firstPipe + 1, secondPipe);
+    final statusOrCmd = trimmed.substring(secondPipe + 1, thirdPipe);
+    final jsonPart = trimmed.substring(thirdPipe + 1);
+
+    Map<String, dynamic> body = <String, dynamic>{};
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      final msg = Map<String, dynamic>.from(decoded);
-      final type = msg['type']?.toString();
-
-      if (type == 'WELCOME') {
-        final cid = msg['clientId'];
-        _appendLog('[SERVER -> CLIENT] WELCOME (Client #$cid)');
-        return;
+      final decoded = jsonDecode(jsonPart);
+      if (decoded is Map) {
+        body = Map<String, dynamic>.from(decoded);
       }
+    } catch (_) {
+      return;
+    }
 
-      if (type == 'TABLE_CHANGED') {
-        final table = msg['table']?.toString();
-        if (table != null && table.isNotEmpty) {
-          _appendLog('[SERVER -> CLIENT] EVENT: TABLE_CHANGED($table)');
-          _tableChangedController.add(table);
+    if (frameType == 'WELCOME') {
+      final cid = body['clientId'];
+      final ep = body['clientEndpoint'] ?? '$_host:$_port';
+      serverInfoNotifier.value = 'Client #$cid @ $_host:$_port';
+      _appendLog('[SERVER -> CLIENT] WELCOME|$cid ($ep)');
+      return;
+    }
+
+    if (frameType == 'EVT') {
+      if (statusOrCmd == 'SERVER_LOG') {
+        final logLine = body['line']?.toString();
+        if (logLine != null && logLine.isNotEmpty) {
+          final next = List<String>.from(serverStreamLogs.value)..add(logLine);
+          if (next.length > _maxLogs) {
+            next.removeRange(0, next.length - _maxLogs);
+          }
+          serverStreamLogs.value = next;
         }
         return;
       }
-
-      final reqId = msg['requestId']?.toString();
-      if (reqId != null && _pending.containsKey(reqId)) {
-        final c = _pending.remove(reqId)!;
-        if (!c.isCompleted) c.complete(msg);
+      if (statusOrCmd == 'TABLE_CHANGED') {
+        final table = body['table']?.toString();
+        if (table != null && table.isNotEmpty) {
+          _appendLog('[SERVER -> CLIENT] EVT|TABLE_CHANGED|$table');
+          _tableChangedController.add(table);
+        }
       }
-    } catch (_) {}
+      return;
+    }
+
+    if (frameType == 'RES' && _pending.containsKey(reqId)) {
+      final completer = _pending.remove(reqId)!;
+      if (!completer.isCompleted) {
+        completer.complete(<String, dynamic>{
+          'ok': statusOrCmd == 'OK',
+          ...body,
+        });
+      }
+    }
+  }
+
+  void acquireLogViewer() {
+    _logViewerCount++;
+    _wantsLogStream = true;
+    if (_logViewerCount == 1) {
+      unawaited(_subscribeServerLogs());
+    }
+  }
+
+  void releaseLogViewer() {
+    if (_logViewerCount > 0) _logViewerCount--;
+    if (_logViewerCount == 0) {
+      _wantsLogStream = false;
+      serverLogStatus.value = 'idle';
+      if (_socket != null && isConnected.value) {
+        _sendRawFrame('UNSUB|log|UNSUBSCRIBE_SERVER_LOGS|{}');
+      }
+    }
+  }
+
+  Future<void> reconnectAndWatchLogs() async {
+    await close();
+    _wantsLogStream = true;
+    final ok = await tryConnect();
+    if (ok) {
+      await _subscribeServerLogs();
+    }
+  }
+
+  Future<void> _subscribeServerLogs() async {
+    serverLogStatus.value = 'connecting';
+    final connected = await tryConnect();
+    if (!connected || _socket == null) {
+      serverLogStatus.value = 'disconnected';
+      return;
+    }
+    try {
+      final reqId = 'sub_logs_${++_seq}';
+      final completer = Completer<Map<String, dynamic>>();
+      _pending[reqId] = completer;
+      _sendRawFrame('SUB|$reqId|SUBSCRIBE_SERVER_LOGS|{}');
+      final res = await completer.future.timeout(const Duration(seconds: 5));
+      if (res['ok'] == true) {
+        serverLogStatus.value = 'live';
+        final data = res['data'];
+        if (data is Map && data['history'] is List) {
+          final hist = (data['history'] as List).map((e) => e.toString()).toList();
+          if (hist.length > _maxLogs) {
+            hist.removeRange(0, hist.length - _maxLogs);
+          }
+          serverStreamLogs.value = hist;
+        }
+      }
+    } catch (_) {
+      serverLogStatus.value = isConnected.value ? 'live' : 'disconnected';
+    }
+  }
+
+  void _sendRawFrame(String frameLine) {
+    _socket?.write('$frameLine\n');
   }
 
   ServerTableRef from(String table) => ServerTableRef(this, table);
@@ -411,53 +385,57 @@ class ServerClient {
   }
 
   void sendSubscribe(String table) {
-    if (_channel == null || !isWsConnected.value) return;
-    try {
-      _channel!.sink.add(jsonEncode({
-        'type': 'SUBSCRIBE',
-        'table': table,
-      }));
-      _appendLog('[CLIENT -> SERVER] CMD: SUBSCRIBE_TABLE | table=$table');
-    } catch (_) {}
+    _activeSubscriptions.add(table);
+    if (_socket == null || !isConnected.value) return;
+    final reqId = 'sub_${++_seq}';
+    final frame = 'SUB|$reqId|SUBSCRIBE_TABLE|${jsonEncode({'table': table})}';
+    _sendRawFrame(frame);
+    _appendLog('[CLIENT -> SERVER] GUI: $frame');
   }
 
   void sendUnsubscribe(String table) {
-    if (_channel == null || !isWsConnected.value) return;
-    try {
-      _channel!.sink.add(jsonEncode({
-        'type': 'UNSUBSCRIBE',
-        'table': table,
-      }));
-    } catch (_) {}
+    _activeSubscriptions.remove(table);
+    if (_socket == null || !isConnected.value) return;
+    final reqId = 'unsub_${++_seq}';
+    _sendRawFrame(
+      'UNSUB|$reqId|UNSUBSCRIBE_TABLE|${jsonEncode({'table': table})}',
+    );
   }
 
   Future<dynamic> executeCommand({
     required String command,
     required Map<String, dynamic> payload,
   }) async {
+    final connected = await tryConnect();
+    if (!connected || _socket == null) {
+      final ex = PostgrestException(
+        message: 'Khong ket noi duoc toi Dart TCP Server ($_host:$_port)',
+        code: 'TCP_UNREACHABLE',
+      );
+      _appendLog('[CLIENT] LOI KET NOI: ${ex.message}');
+      throw ex;
+    }
+
     _seq++;
     final requestId = 'cmd_${DateTime.now().millisecondsSinceEpoch}_$_seq';
-    final packet = <String, dynamic>{
-      'type': 'COMMAND',
-      'requestId': requestId,
-      'command': command,
-      'payload': payload,
-    };
+    final frame = 'CMD|$requestId|$command|${jsonEncode(payload)}';
 
-    final op = (payload['op'] ?? 'SELECT').toString().toUpperCase();
-    final target = payload['rpc']?.toString() ?? payload['table']?.toString() ?? '-';
-    _appendLog('[CLIENT -> SERVER] CMD: $command ($op $target)');
+    final preview = frame.length > 130 ? '${frame.substring(0, 130)}...' : frame;
+    _appendLog('[CLIENT -> SERVER] GUI: $preview');
 
-    Map<String, dynamic> response;
-    final wsReady = await tryConnect();
-    if (wsReady && _channel != null) {
-      try {
-        response = await _sendOverWs(requestId, packet);
-      } catch (_) {
-        response = await _sendOverHttp(packet);
-      }
-    } else {
-      response = await _sendOverHttp(packet);
+    final completer = Completer<Map<String, dynamic>>();
+    _pending[requestId] = completer;
+    late Map<String, dynamic> response;
+    try {
+      _sendRawFrame(frame);
+      response = await completer.future.timeout(const Duration(seconds: 20));
+    } catch (e) {
+      _pending.remove(requestId);
+      if (e is PostgrestException) rethrow;
+      throw PostgrestException(
+        message: 'Loi truyen goi tin TCP ($command): $e',
+        code: 'TCP_TIMEOUT',
+      );
     }
 
     if (response['ok'] != true) {
@@ -466,17 +444,18 @@ class ServerClient {
           ? Map<String, dynamic>.from(rawErr)
           : <String, dynamic>{'message': rawErr?.toString() ?? 'Server error'};
       final ex = PostgrestException.fromJson(errMap);
-      _appendLog('[SERVER -> CLIENT] ERROR: $command -> ${ex.message}');
+      _appendLog('[SERVER -> CLIENT] NHAN LOI: RES|$requestId|ERR|${ex.message}');
       throw ex;
     }
 
     final data = response['data'];
     final elapsed = response['elapsedMs'];
-    final countText = data is List ? '${data.length} rows' : '1 item/result';
+    final countText = data is List ? '${data.length} ban ghi' : '1 ket qua';
     _appendLog(
-      '[SERVER -> CLIENT] RES: $command OK ($countText${elapsed != null ? ', ${elapsed}ms' : ''})',
+      '[SERVER -> CLIENT] NHAN: RES|$requestId|OK|$command ($countText${elapsed != null ? ', ${elapsed}ms' : ''})',
     );
 
+    final op = (payload['op'] ?? 'SELECT').toString().toUpperCase();
     final table = payload['table']?.toString();
     if (table != null &&
         table.isNotEmpty &&
@@ -495,48 +474,6 @@ class ServerClient {
     }
 
     return data;
-  }
-
-  Future<Map<String, dynamic>> _sendOverWs(
-    String requestId,
-    Map<String, dynamic> packet,
-  ) async {
-    final completer = Completer<Map<String, dynamic>>();
-    _pending[requestId] = completer;
-    try {
-      _channel!.sink.add(jsonEncode(packet));
-      return await completer.future.timeout(const Duration(seconds: 20));
-    } catch (e) {
-      _pending.remove(requestId);
-      rethrow;
-    }
-  }
-
-  Future<Map<String, dynamic>> _sendOverHttp(Map<String, dynamic> packet) async {
-    final httpUri = ServerConfig.toHttpCommandUri(_wsUri);
-    final res = await _httpClient
-        .post(
-          httpUri,
-          headers: const <String, String>{'Content-Type': 'application/json'},
-          body: jsonEncode(packet),
-        )
-        .timeout(const Duration(seconds: 20));
-
-    if (res.body.trim().isEmpty) {
-      throw PostgrestException(
-        message: 'Server tra ve response rong (HTTP ${res.statusCode})',
-        code: res.statusCode.toString(),
-      );
-    }
-
-    final decoded = jsonDecode(res.body);
-    if (decoded is Map) {
-      return Map<String, dynamic>.from(decoded);
-    }
-    throw PostgrestException(
-      message: 'Dinh dang response tu Server khong hop le',
-      code: res.statusCode.toString(),
-    );
   }
 
   static String _buildCommandName({
@@ -574,7 +511,7 @@ class ServerClient {
   }
 }
 
-/// Đại diện một bảng trên Server Gateway.
+/// Đại diện một bảng dữ liệu trên Dart TCP Server.
 class ServerTableRef {
   final ServerClient _client;
   final String _table;
@@ -631,7 +568,6 @@ class ServerTableRef {
       );
 }
 
-/// Query builder mô phỏng chuỗi `.select().eq().order().limit()` qua ServerClient.
 class ServerQueryBuilder implements Future<List<Map<String, dynamic>>> {
   final ServerClient _client;
   final String _table;
@@ -816,11 +752,12 @@ class ServerQueryBuilder implements Future<List<Map<String, dynamic>>> {
       _executeList().timeout(timeLimit, onTimeout: onTimeout);
 
   @override
-  Future<List<Map<String, dynamic>>> whenComplete(FutureOr<void> Function() action) =>
+  Future<List<Map<String, dynamic>>> whenComplete(
+          FutureOr<void> Function() action) =>
       _executeList().whenComplete(action);
 }
 
-/// Stream builder nhận realtime update qua `TABLE_CHANGED` trên WebSocket Server.
+/// Stream cập nhật realtime mỗi khi Server broadcast `EVT|broadcast|TABLE_CHANGED`.
 class ServerStreamBuilder extends Stream<List<Map<String, dynamic>>> {
   final ServerClient _client;
   final String _table;
@@ -867,7 +804,6 @@ class ServerStreamBuilder extends Stream<List<Map<String, dynamic>>> {
   }) {
     late final StreamController<List<Map<String, dynamic>>> controller;
     StreamSubscription<String>? changeSub;
-    Timer? fallbackPoll;
     bool disposed = false;
 
     Future<void> fetchSnapshot() async {
@@ -907,15 +843,9 @@ class ServerStreamBuilder extends Stream<List<Map<String, dynamic>>> {
         changeSub = _client.tableChanges
             .where((t) => t == _table)
             .listen((_) => unawaited(fetchSnapshot()));
-        fallbackPoll = Timer.periodic(const Duration(seconds: 6), (_) {
-          if (!_client.isWsConnected.value) {
-            unawaited(fetchSnapshot());
-          }
-        });
       },
       onCancel: () async {
         disposed = true;
-        fallbackPoll?.cancel();
         await changeSub?.cancel();
         _client.sendUnsubscribe(_table);
       },

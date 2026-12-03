@@ -1,31 +1,28 @@
-# Smart Food Life — Dart Command Server
+# Smart Food Life — Dart TCP Socket Server (Standalone)
 
-Trung gian Client–Server thuần **Dart (`dart:io` HttpServer + WebSocket)** nằm giữa **Flutter Client** và **Supabase PostgreSQL**.
+Server TCP Socket viết thuần bằng **`dart:io` (`ServerSocket` & `Socket`)**, tuyệt đối **không sử dụng HTTP, HTTPS, WebSocket hay REST API**.
 
-## Chạy Server tại máy Local (Demo trực tiếp với giảng viên)
+## 1. Khởi động Server
 
 ```powershell
 C:\flutter\bin\dart.bat run server/bin/server.dart
 ```
 
-Server mặc định lắng nghe tại cổng `8080`:
-- WebSocket Client-Server: `ws://localhost:8080/ws`
-- HTTP Command Fallback: `POST http://localhost:8080/command`
-- Real-time Log Web Console: `http://localhost:8080/logs`
-- Health Check: `http://localhost:8080/health`
+Server mặc định lắng nghe trên **TCP Port `9000`** (`0.0.0.0:9000`), tự động hiển thị:
+- Địa chỉ IP LAN thực tế của máy Server (`192.168.x.x`) để kết nối điện thoại thật cùng Wi-Fi
+- Địa chỉ loopback cho Android Studio Emulator (`10.0.2.2:9000`) và Desktop (`127.0.0.1:9000`)
+- Nhật ký tiếp nhận Client (`[SERVER] Tiep nhan ket noi Socket Client #N tu <IP>:<Port>`), gói tin chuỗi nhận (`CMD|...`), xử lý và gói tin chuỗi trả về (`RES|...` / `EVT|...`).
 
-## Chạy Flutter Client trỏ tới Server
+## 2. Giao thức gói tin chuỗi (Line-Framed UTF-8 over TCP Socket)
 
-- Mặc định khi dev local, `ServerClient` tự kết nối tới `ws://localhost:8080/ws` (hoặc `ws://10.0.2.2:8080/ws` trên Android Emulator).
-- Khi deploy lên Cloud (ví dụ Render / Railway / Fly.io), build Web kèm `--dart-define`:
+Mỗi gói tin truyền qua TCP Socket kết thúc bằng ký tự xuống dòng `\n`:
 
-```powershell
-flutter build web --release --dart-define=SERVER_URL=wss://your-server-domain.onrender.com/ws
-```
+- `WELCOME|server|CONNECTED|{"clientId":1,"serverIp":"...","serverPort":9000,...}`
+- `CMD|<requestId>|<COMMAND>|<json_payload>`
+- `RES|<requestId>|OK|<json_data>` hoặc `RES|<requestId>|ERR|<json_error>`
+- `SUB|<requestId>|SUBSCRIBE_TABLE|{"table":"<ten_bang>"}`
+- `EVT|broadcast|TABLE_CHANGED|{"table":"<ten_bang>","reason":"..."}`
 
-## Deploy Docker lên Render.com (miễn phí)
+## 3. Lưu trữ dữ liệu Standalone
 
-1. Tạo Web Service trên Render trỏ tới repo GitHub này.
-2. Đặt **Root Directory** = `server`, **Environment** = `Docker`.
-3. Biến môi trường tùy chọn: `SUPABASE_URL`, `SUPABASE_KEY` (mặc định đã cấu hình sẵn).
-4. Mở `https://<service>.onrender.com/logs` để xem trực tiếp luồng command `[CLIENT -> SERVER]`, `[SERVER -> DB]`, `[SERVER -> CLIENT]`.
+Dữ liệu của cả 5 phân hệ (tài khoản mẫu, đơn vị, thực phẩm, kho lô, biến động kho, mua sắm, công thức, kế hoạch bữa ăn) được lưu trực tiếp trên máy Server tại `server/data/database.json` kèm xử lý giao dịch nguyên tử (`complete_meal_fefo`, `reschedule_meal_atomic`, `sync_shopping_to_pantry`).
