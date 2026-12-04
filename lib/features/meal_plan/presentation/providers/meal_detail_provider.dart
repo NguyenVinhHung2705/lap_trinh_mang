@@ -31,7 +31,7 @@ class MealDetailController extends AutoDisposeFamilyAsyncNotifier<Meal, MealSlot
   @override
   Future<Meal> build(MealSlotKey arg) async {
     final userId = ref.watch(currentUserIdProvider);
-    if (userId == null || userId.isEmpty) {
+    if (userId.isEmpty) {
       throw StateError('Vui lòng đăng nhập để mở chi tiết bữa ăn.');
     }
 
@@ -43,7 +43,7 @@ class MealDetailController extends AutoDisposeFamilyAsyncNotifier<Meal, MealSlot
     );
   }
 
-  /// Reloads the meal from Firestore (e.g., after reminder/completion/reschedule updates).
+  /// Reloads the meal from Supabase (e.g., after reminder/completion/reschedule updates).
   Future<void> refresh() async {
     ref.invalidateSelf();
     await future;
@@ -56,11 +56,11 @@ final mealDetailProvider = AsyncNotifierProvider.autoDispose
   MealDetailController.new,
 );
 
-/// Streams planned items (`mon_an_ke_hoach`) for a specific [mealId].
+/// Streams planned items (`meal_items`) for a specific [mealId].
 final mealItemsProvider =
     StreamProvider.autoDispose.family<List<MealItem>, String>((ref, mealId) {
   final userId = ref.watch(currentUserIdProvider);
-  if (userId == null || userId.isEmpty) {
+  if (userId.isEmpty) {
     return Stream.value(const <MealItem>[]);
   }
   final repo = ref.watch(mealRepositoryProvider);

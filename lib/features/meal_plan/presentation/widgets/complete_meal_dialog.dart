@@ -6,6 +6,7 @@ import '../../data/models/consumption_request.dart';
 import '../../data/models/meal.dart';
 import '../../domain/stock_deduction_service.dart';
 import '../providers/meal_calendar_provider.dart';
+import 'reminder_bottom_sheet.dart';
 
 /// Provides [PantryBatchReader] (`MOD-01` integration point).
 final pantryBatchReaderProvider = Provider<PantryBatchReader>((ref) {
@@ -51,7 +52,6 @@ class _CompleteMealDialogState extends ConsumerState<CompleteMealDialog> {
   static const Color _dangerTint = Color(0xFFFEECEC);
   static const Color _border = Color(0xFFE5EBE6);
   static const Color _textPrimary = Color(0xFF202B26);
-  static const Color _textSecondary = Color(0xFF77847C);
 
   bool _isLoading = true;
   bool _isDeducting = false;
@@ -94,6 +94,9 @@ class _CompleteMealDialogState extends ConsumerState<CompleteMealDialog> {
       final completedMeal = await service.completeMealAtomic(
         userId: widget.request.userId,
         request: widget.request,
+        onCompletedCancelReminder: (mealId) => ref
+            .read(reminderServiceProvider)
+            .cancelMealReminder(userId: widget.request.userId, mealId: mealId),
       );
       if (!mounted) return;
       Navigator.of(context).pop(completedMeal);
