@@ -141,7 +141,8 @@ class _AiImageRecognitionDialogState extends State<AiImageRecognitionDialog> {
       if (file == null) return; // Người dùng hủy chọn -> không lỗi
 
       final lowerName = file.name.toLowerCase();
-      final isSupportedImage = lowerName.endsWith('.jpg') ||
+      final isSupportedImage =
+          lowerName.endsWith('.jpg') ||
           lowerName.endsWith('.jpeg') ||
           lowerName.endsWith('.png') ||
           lowerName.endsWith('.webp') ||
@@ -158,8 +159,7 @@ class _AiImageRecognitionDialogState extends State<AiImageRecognitionDialog> {
       final bytes = await file.readAsBytes();
       if (bytes.lengthInBytes > _maxSizeBytes) {
         setState(() {
-          _errorMessage =
-              'Kích thước ảnh vượt quá 5MB. Vui lòng chọn ảnh nhẹ hơn hoặc nhập thủ công.';
+          _errorMessage = 'Kích thước ảnh vượt quá 5MB. Vui lòng chọn ảnh nhẹ hơn hoặc nhập thủ công.';
         });
         return;
       }
@@ -182,8 +182,7 @@ class _AiImageRecognitionDialogState extends State<AiImageRecognitionDialog> {
       // TC-12: Từ chối quyền camera hoặc thiết bị không có camera -> cho nhập thủ công
       setState(() {
         _isAnalyzing = false;
-        _errorMessage =
-            'Không thể truy cập camera/ảnh trên thiết bị này. Bạn có thể chọn mẫu thử bên dưới hoặc đóng hộp thoại để nhập thủ công.';
+        _errorMessage = 'Không thể truy cập camera/ảnh trên thiết bị này. Bạn có thể chọn mẫu thử bên dưới hoặc đóng hộp thoại để nhập thủ công.';
       });
     }
   }

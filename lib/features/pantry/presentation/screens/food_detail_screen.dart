@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../data/models/food_item.dart';
 import '../../data/models/food_batch.dart';
@@ -9,10 +10,7 @@ import '../widgets/batch_item_tile.dart';
 import 'add_batch_screen.dart';
 
 class FoodDetailScreen extends ConsumerWidget {
-  const FoodDetailScreen({
-    super.key,
-    required this.food,
-  });
+  const FoodDetailScreen({super.key, required this.food});
 
   final FoodItem food;
 
@@ -41,9 +39,9 @@ class FoodDetailScreen extends ConsumerWidget {
     final userId = ref.watch(currentUserIdProvider);
     final latestFoods = ref.watch(pantryFoodsStreamProvider).value ?? [];
     final currentFood = latestFoods.cast<FoodItem?>().firstWhere(
-          (f) => f?.id == food.id,
-          orElse: () => food,
-        )!;
+      (f) => f?.id == food.id,
+      orElse: () => food,
+    )!;
 
     Color statusColor;
     Color statusTint;
@@ -88,8 +86,9 @@ class FoodDetailScreen extends ConsumerWidget {
           final displayStock = snapshot.hasData
               ? batches.fold<double>(0.0, (sum, b) => sum + b.quantity)
               : currentFood.totalStock;
-          final minTarget =
-              currentFood.minimumStock > 0 ? currentFood.minimumStock : 1.0;
+          final minTarget = currentFood.minimumStock > 0
+              ? currentFood.minimumStock
+              : 1.0;
           final stockRatio = (displayStock / (minTarget * 2)).clamp(0.0, 1.0);
           final isLowStock = displayStock <= currentFood.minimumStock;
 
@@ -105,10 +104,7 @@ class FoodDetailScreen extends ConsumerWidget {
                     gradient: const LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [
-                        Color(0xFFEAF7F0),
-                        Color(0xFFFFFFFF),
-                      ],
+                      colors: [Color(0xFFEAF7F0), Color(0xFFFFFFFF)],
                     ),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
@@ -410,12 +406,8 @@ class FoodDetailScreen extends ConsumerWidget {
                   ...batches.map(
                     (batch) => BatchItemTile(
                       batch: batch,
-                      onMoveLocation: () => _showMoveLocationDialog(
-                        context,
-                        ref,
-                        userId,
-                        batch,
-                      ),
+                      onMoveLocation: () =>
+                          _showMoveLocationDialog(context, ref, userId, batch),
                       onAdjustQuantity: () => _showAdjustQuantityDialog(
                         context,
                         ref,
@@ -853,7 +845,9 @@ class FoodDetailScreen extends ConsumerWidget {
               ),
             ),
             onPressed: () async {
-              await ref.read(pantryRepositoryProvider).discardBatch(
+              await ref
+                  .read(pantryRepositoryProvider)
+                  .discardBatch(
                     userId: userId,
                     batchId: batch.id,
                     reason: reasonController.text.trim(),

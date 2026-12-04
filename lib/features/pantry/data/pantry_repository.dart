@@ -10,7 +10,7 @@ import 'pantry_mock_data.dart';
 /// Khớp 100% với hợp đồng dữ liệu FEFO của MOD-04 (Hồ Nguyên Khởi) và MOD-02 (Nguyễn Vĩnh Hưng).
 class PantryRepository {
   PantryRepository({SupabaseClient? supabaseClient})
-      : _customClient = supabaseClient;
+    : _customClient = supabaseClient;
 
   final SupabaseClient? _customClient;
   SupabaseClient get _client => _customClient ?? ServerClient.instance;
@@ -115,6 +115,9 @@ class PantryRepository {
         _initialDefaultLocations.map((e) => Map<String, String>.from(e)),
       );
   }
+
+  /// Xóa/khôi phục cache bộ nhớ tạm khi đổi phiên đăng nhập hoặc đăng xuất (MOD-05 contract)
+  static void resetMemoryCache() => resetMockState();
 
   bool _isMockUser(String userId) =>
       userId.isEmpty ||
@@ -323,7 +326,8 @@ class PantryRepository {
 
             final rawCategory =
                 (globalMeta?['ten_danh_muc'] as String?)?.trim() ?? '';
-            final resolvedMinStock = minStockByFoodId[foodId] ??
+            final resolvedMinStock =
+                minStockByFoodId[foodId] ??
                 (globalMeta?['ton_kho_toi_thieu'] as num?)?.toDouble() ??
                 1.0;
 
@@ -331,9 +335,9 @@ class PantryRepository {
               id: foodId,
               name:
                   (firstBatch['ten_thuc_pham'] as String?)?.trim().isNotEmpty ==
-                          true
-                      ? (firstBatch['ten_thuc_pham'] as String).trim()
-                      : (globalMeta?['ten'] as String? ?? 'Thực phẩm'),
+                      true
+                  ? (firstBatch['ten_thuc_pham'] as String).trim()
+                  : (globalMeta?['ten'] as String? ?? 'Thực phẩm'),
               categoryName: rawCategory.isNotEmpty ? rawCategory : 'Khác',
               baseUnit: resolvedUnit,
               barcode: globalMeta?['ma_vach'] as String?,
@@ -361,9 +365,9 @@ class PantryRepository {
   Future<FoodItem?> getFoodItem(String userId, String foodId) async {
     if (_isMockUser(userId)) {
       return _memoryFoods.cast<FoodItem?>().firstWhere(
-            (f) => f?.id == foodId,
-            orElse: () => null,
-          );
+        (f) => f?.id == foodId,
+        orElse: () => null,
+      );
     }
 
     try {
@@ -424,7 +428,8 @@ class PantryRepository {
             : _cleanUnit(row['don_vi_co_so']?.toString()),
         barcode: row['ma_vach'] as String?,
         imageUrl: row['hinh_anh'] as String?,
-        minimumStock: customMinStock ??
+        minimumStock:
+            customMinStock ??
             (row['ton_kho_toi_thieu'] as num?)?.toDouble() ??
             1.0,
         totalStock: totalStock,
@@ -509,11 +514,13 @@ class PantryRepository {
     if (quantity.isNaN || quantity.isInfinite || quantity <= 0) {
       throw ArgumentError('Số lượng nhập kho phải lớn hơn 0.');
     }
-    final trimmedLoc =
-        locationName.trim().isEmpty ? 'Ngăn mát tủ lạnh' : locationName.trim();
+    final trimmedLoc = locationName.trim().isEmpty
+        ? 'Ngăn mát tủ lạnh'
+        : locationName.trim();
     final trimmedUnit = baseUnit.trim().isEmpty ? 'phần' : baseUnit.trim();
-    final trimmedBarcode =
-        (barcode != null && barcode.trim().isNotEmpty) ? barcode.trim() : null;
+    final trimmedBarcode = (barcode != null && barcode.trim().isNotEmpty)
+        ? barcode.trim()
+        : null;
 
     if (_isMockUser(userId)) {
       _addMemoryBatch(
@@ -539,17 +546,8 @@ class PantryRepository {
     String foodId;
 
     if (existingRows.isNotEmpty) {
+      // Không UPDATE đè bảng thuc_pham_global dùng chung của hệ thống
       foodId = existingRows.first['id'] as String;
-      final existingUnit =
-          (existingRows.first['don_vi_co_so'] as String?)?.trim() ?? '';
-      final updateMap = <String, dynamic>{
-        'ten_danh_muc': categoryName,
-        if (existingUnit.isEmpty) 'don_vi_co_so': trimmedUnit,
-      };
-      if (trimmedBarcode != null) {
-        updateMap['ma_vach'] = trimmedBarcode;
-      }
-      await _client.from('thuc_pham_global').update(updateMap).eq('id', foodId);
     } else {
       foodId = 'food_${DateTime.now().millisecondsSinceEpoch}';
       await _client.from('thuc_pham_global').insert({
@@ -580,11 +578,12 @@ class PantryRepository {
 
     final batchId = batchInsertResult['id'] as String;
 
-    // 3. Ghi sổ cái biến động kho (loai = IMPORT, 1 chiều dương - TC-13)
+    // 3. Ghi sổ cái biến động kho (loai = IMPORT, ghi đủ ma_lo)
     await _client.from('bien_dong_kho').insert({
       'user_id': userId,
       'thuc_pham_id': foodId,
       'ten_thuc_pham': trimmedName,
+      'ma_lo': batchId,
       'loai_bien_dong': 'IMPORT',
       'so_luong_nhap': quantity,
       'so_luong_xuat': 0.0,
@@ -660,9 +659,7 @@ class PantryRepository {
       final batch = _memoryBatches[idx];
       final delta = newQuantity - batch.quantity;
       if (delta.abs() < 1e-9) {
-        throw ArgumentError(
-          'Số lượng mới trùng với số lượng hiện tại.',
-        );
+        throw ArgumentError('Số lượng mới trùng với số lượng hiện tại.');
       }
 
       final inQty = delta > 0 ? delta : 0.0;
@@ -732,6 +729,7 @@ class PantryRepository {
       'user_id': userId,
       'thuc_pham_id': foodId,
       'ten_thuc_pham': foodName,
+      'ma_lo': batchId,
       'loai_bien_dong': 'ADJUST',
       'so_luong_nhap': inQty,
       'so_luong_xuat': outQty,
@@ -764,8 +762,9 @@ class PantryRepository {
           id: 'mov_${DateTime.now().millisecondsSinceEpoch}',
           batchId: batchId,
           foodName: batch.foodName,
-          type:
-              isExpired ? StockMovementType.expired : StockMovementType.discard,
+          type: isExpired
+              ? StockMovementType.expired
+              : StockMovementType.discard,
           inQuantity: 0.0,
           outQuantity: batch.quantity,
           timestamp: DateTime.now(),
@@ -799,6 +798,7 @@ class PantryRepository {
       'user_id': userId,
       'thuc_pham_id': foodId,
       'ten_thuc_pham': foodName,
+      'ma_lo': batchId,
       'loai_bien_dong': isExpired ? 'EXPIRED' : 'DISCARD',
       'so_luong_nhap': 0.0,
       'so_luong_xuat': qty,
@@ -841,13 +841,17 @@ class PantryRepository {
       return _memoryLocations.map((e) => Map<String, dynamic>.from(e)).toList();
     }
     try {
-      var rows =
-          await _client.from('vi_tri_luu_tru').select().eq('user_id', userId);
+      var rows = await _client
+          .from('vi_tri_luu_tru')
+          .select()
+          .eq('user_id', userId);
 
       // Tự động khởi tạo bộ vị trí chuẩn lần đầu cho tài khoản mới
       if (rows.isEmpty) {
         try {
-          await _client.from('vi_tri_luu_tru').insert(
+          await _client
+              .from('vi_tri_luu_tru')
+              .insert(
                 _initialDefaultLocations
                     .map(
                       (loc) => {

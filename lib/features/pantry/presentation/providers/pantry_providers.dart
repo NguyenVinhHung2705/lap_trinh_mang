@@ -57,10 +57,10 @@ final pantrySearchQueryProvider = StateProvider<String>((ref) => '');
 /// Danh sách vị trí lưu trữ cá nhân của người dùng (MOD-01-04)
 final storageLocationsProvider =
     FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
-  final repo = ref.watch(pantryRepositoryProvider);
-  final userId = ref.watch(pantryUserIdProvider);
-  return repo.getStorageLocations(userId);
-});
+      final repo = ref.watch(pantryRepositoryProvider);
+      final userId = ref.watch(pantryUserIdProvider);
+      return repo.getStorageLocations(userId);
+    });
 
 /// Stream danh sách tất cả thực phẩm trong kho
 final pantryFoodsStreamProvider = StreamProvider.autoDispose<List<FoodItem>>((
@@ -117,15 +117,15 @@ final filteredFoodsProvider = Provider.autoDispose<List<FoodItem>>((ref) {
 /// Stream danh sách lô sắp hết hạn / đã hết hạn để hiển thị banner ưu tiên
 final expiringBatchesStreamProvider =
     StreamProvider.autoDispose<List<FoodBatch>>((ref) {
-  final repo = ref.watch(pantryRepositoryProvider);
-  final userId = ref.watch(pantryUserIdProvider);
-  return repo.watchExpiringBatches(userId);
-});
+      final repo = ref.watch(pantryRepositoryProvider);
+      final userId = ref.watch(pantryUserIdProvider);
+      return repo.watchExpiringBatches(userId);
+    });
 
 /// Stream lịch sử biến động kho
 final stockMovementsStreamProvider =
     StreamProvider.autoDispose<List<StockMovement>>((ref) {
-  final repo = ref.watch(pantryRepositoryProvider);
-  final userId = ref.watch(pantryUserIdProvider);
-  return repo.watchStockMovements(userId);
-});
+      final repo = ref.watch(pantryRepositoryProvider);
+      final userId = ref.watch(pantryUserIdProvider);
+      return repo.watchStockMovements(userId);
+    });

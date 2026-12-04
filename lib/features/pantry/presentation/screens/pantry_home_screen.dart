@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../data/models/food_item.dart';
 import '../providers/pantry_providers.dart';
 import '../widgets/food_card.dart';
@@ -120,9 +121,9 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
 
     final existingAll = ref.read(allFoodCategoriesProvider);
     final matchExisting = existingAll.cast<String?>().firstWhere(
-          (c) => c?.toLowerCase() == createdName.toLowerCase(),
-          orElse: () => null,
-        );
+      (c) => c?.toLowerCase() == createdName.toLowerCase(),
+      orElse: () => null,
+    );
 
     final finalCategory = matchExisting ?? createdName;
     if (matchExisting == null) {
@@ -283,9 +284,7 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           height: 36,
-          padding: EdgeInsets.symmetric(
-            horizontal: expandWidth ? 6 : 13,
-          ),
+          padding: EdgeInsets.symmetric(horizontal: expandWidth ? 6 : 13),
           decoration: BoxDecoration(
             color: isSelected ? activeBg : AppColors.background,
             borderRadius: BorderRadius.circular(20),
@@ -331,8 +330,9 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
       ...allCategories.where((c) => c != 'Tất cả'),
     ];
 
-    final urgentCount =
-        expiringBatches.where((b) => b.daysRemaining <= 3).length;
+    final urgentCount = expiringBatches
+        .where((b) => b.daysRemaining <= 3)
+        .length;
 
     // Tự động trả bộ lọc về 'Tất cả' nếu đã xử lý hết sạch các lô cận/quá hạn
     if (!expiringAsync.isLoading &&
@@ -639,10 +639,11 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
                               expandWidth: true,
                               onTap: () {
                                 ref
-                                    .read(
-                                      selectedExpiryFilterProvider.notifier,
-                                    )
-                                    .state = st;
+                                        .read(
+                                          selectedExpiryFilterProvider.notifier,
+                                        )
+                                        .state =
+                                    st;
                               },
                             );
                           },
@@ -663,94 +664,87 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
                     child: CircularProgressIndicator(color: AppColors.primary),
                   )
                 : allFoods.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.inventory_2_outlined,
-                              size: 64,
-                              color: AppColors.textSecondary.withOpacity(0.5),
-                            ),
-                            const SizedBox(height: 16),
-                            const Text(
-                              'Kho thực phẩm trống',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 32),
-                              child: Text(
-                                'Nhấn "+ Nhập kho" bên dưới để thêm thực phẩm đầu tiên của bạn',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: AppColors.textSecondary,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                          ],
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.inventory_2_outlined,
+                          size: 64,
+                          color: AppColors.textSecondary.withOpacity(0.5),
                         ),
-                      )
-                    : filteredFoods.isEmpty
-                        ? Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Text(
-                                  'Không có thực phẩm khớp với bộ lọc hiện tại',
-                                  style: TextStyle(
-                                    color: AppColors.textSecondary,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                TextButton(
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    ref
-                                        .read(
-                                          pantrySearchQueryProvider.notifier,
-                                        )
-                                        .state = '';
-                                    ref
-                                        .read(
-                                          selectedCategoryFilterProvider
-                                              .notifier,
-                                        )
-                                        .state = 'Tất cả';
-                                    ref
-                                        .read(
-                                          selectedExpiryFilterProvider.notifier,
-                                        )
-                                        .state = 'Tất cả';
-                                  },
-                                  child: const Text('Đặt lại bộ lọc'),
-                                ),
-                              ],
-                            ),
-                          )
-                        : ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
-                            itemCount: filteredFoods.length,
-                            itemBuilder: (context, index) {
-                              final food = filteredFoods[index];
-                              return FoodCard(
-                                food: food,
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          FoodDetailScreen(food: food),
-                                    ),
-                                  );
-                                },
-                              );
-                            },
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Kho thực phẩm trống',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.textPrimary,
                           ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 32),
+                          child: Text(
+                            'Nhấn "+ Nhập kho" bên dưới để thêm thực phẩm đầu tiên của bạn',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondary,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : filteredFoods.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Text(
+                          'Không có thực phẩm khớp với bộ lọc hiện tại',
+                          style: TextStyle(color: AppColors.textSecondary),
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () {
+                            _searchController.clear();
+                            ref.read(pantrySearchQueryProvider.notifier).state =
+                                '';
+                            ref
+                                    .read(
+                                      selectedCategoryFilterProvider.notifier,
+                                    )
+                                    .state =
+                                'Tất cả';
+                            ref
+                                    .read(selectedExpiryFilterProvider.notifier)
+                                    .state =
+                                'Tất cả';
+                          },
+                          child: const Text('Đặt lại bộ lọc'),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
+                    itemCount: filteredFoods.length,
+                    itemBuilder: (context, index) {
+                      final food = filteredFoods[index];
+                      return FoodCard(
+                        food: food,
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => FoodDetailScreen(food: food),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -764,9 +758,8 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         onPressed: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const AddBatchScreen()),
-          );
+          Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => const AddBatchScreen()));
         },
       ),
     );

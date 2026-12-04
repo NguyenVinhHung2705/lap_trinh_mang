@@ -45,8 +45,9 @@ class StockMovementHistoryScreen extends ConsumerWidget {
             itemBuilder: (context, index) {
               final mov = movements[index];
               final isOut = mov.outQuantity > 0;
-              final qtyText =
-                  isOut ? '-${mov.outQuantity}' : '+${mov.inQuantity}';
+              final qtyText = isOut
+                  ? '-${mov.outQuantity}'
+                  : '+${mov.inQuantity}';
 
               Color accentColor;
               IconData iconData;

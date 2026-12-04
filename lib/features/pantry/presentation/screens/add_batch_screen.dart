@@ -162,9 +162,9 @@ class _AddBatchScreenState extends ConsumerState<AddBatchScreen> {
 
     final existingAll = ref.read(allFoodCategoriesProvider);
     final matchExisting = existingAll.cast<String?>().firstWhere(
-          (c) => c?.toLowerCase() == createdName.toLowerCase(),
-          orElse: () => null,
-        );
+      (c) => c?.toLowerCase() == createdName.toLowerCase(),
+      orElse: () => null,
+    );
 
     final finalCat = matchExisting ?? createdName;
     if (matchExisting == null) {
@@ -220,8 +220,9 @@ class _AddBatchScreenState extends ConsumerState<AddBatchScreen> {
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            backgroundColor:
-                isKnown ? AppColors.primary : AppColors.statusWarning,
+            backgroundColor: isKnown
+                ? AppColors.primary
+                : AppColors.statusWarning,
             content: Text(
               isKnown
                   ? 'Đã điền thông tin mã $code. Vui lòng nhập số lượng & kiểm tra HSD trước khi lưu!'
@@ -333,8 +334,9 @@ class _AddBatchScreenState extends ConsumerState<AddBatchScreen> {
         .where((s) => s.isNotEmpty)
         .toList();
 
-    final availableLocations =
-        dynamicLocations.isNotEmpty ? dynamicLocations : _fallbackLocations;
+    final availableLocations = dynamicLocations.isNotEmpty
+        ? dynamicLocations
+        : _fallbackLocations;
 
     final effectiveLocation = availableLocations.contains(_selectedLocation)
         ? _selectedLocation
@@ -712,8 +714,9 @@ class _AddBatchScreenState extends ConsumerState<AddBatchScreen> {
             SizedBox(
               height: 48,
               child: ElevatedButton(
-                onPressed:
-                    _isSubmitting ? null : () => _submit(effectiveLocation),
+                onPressed: _isSubmitting
+                    ? null
+                    : () => _submit(effectiveLocation),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,

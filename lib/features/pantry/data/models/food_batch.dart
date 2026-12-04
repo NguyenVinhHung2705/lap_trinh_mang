@@ -86,7 +86,8 @@ class FoodBatch {
         map['ngay_het_han'] ?? map['han_su_dung'],
         DateTime.now(),
       ),
-      quantity: (map['so_luong'] as num?)?.toDouble() ??
+      quantity:
+          (map['so_luong'] as num?)?.toDouble() ??
           (map['so_luong_ton'] as num?)?.toDouble() ??
           0.0,
       unit: rawUnit.isNotEmpty ? rawUnit : 'phần',

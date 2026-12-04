@@ -217,7 +217,9 @@ class _StorageLocationsScreenState
     if (confirmed != true) return;
 
     try {
-      await ref.read(pantryRepositoryProvider).deleteStorageLocation(
+      await ref
+          .read(pantryRepositoryProvider)
+          .deleteStorageLocation(
             userId: userId,
             locationId: locationId,
             locationName: locationName,

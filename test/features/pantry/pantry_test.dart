@@ -78,9 +78,7 @@ void main() {
       },
     );
 
-    test(
-        'TC-04: Two batches of same food with different expiry stay separate and sum accurately',
-        () async {
+    test('TC-04: Two batches of same food with different expiry stay separate and sum accurately', () async {
       final expSoon = DateTime.now().add(const Duration(days: 2));
       final expLater = DateTime.now().add(const Duration(days: 9));
 
@@ -109,16 +107,15 @@ void main() {
       expect(addedFood.totalStock, 5.0);
 
       // Các lô tách riêng và sắp xếp theo FEFO (expSoon đứng đầu)
-      final batches =
-          await repository.watchBatchesForFood(userId, addedFood.id).first;
+      final batches = await repository
+          .watchBatchesForFood(userId, addedFood.id)
+          .first;
       expect(batches.length, 2);
       expect(batches.first.quantity, 3.0);
       expect(batches.last.quantity, 2.0);
     });
 
-    test(
-        'TC-14: Adjusting batch quantity updates stock, logs ADJUST, and blocks negative stock',
-        () async {
+    test('TC-14: Adjusting batch quantity updates stock, logs ADJUST, and blocks negative stock', () async {
       // Điều chỉnh giảm lô batch_105 (Trứng gà ta: 10 -> 7 quả)
       await repository.adjustBatchQuantity(
         userId: userId,
@@ -148,11 +145,10 @@ void main() {
       );
     });
 
-    test(
-        'TC-15: Moving batch location changes only location without altering stock or ledger',
-        () async {
-      final beforeMovements =
-          await repository.watchStockMovements(userId).first;
+    test('TC-15: Moving batch location changes only location without altering stock or ledger', () async {
+      final beforeMovements = await repository
+          .watchStockMovements(userId)
+          .first;
       final beforeCount = beforeMovements.length;
 
       await repository.moveBatchLocation(
@@ -161,8 +157,9 @@ void main() {
         newLocationName: 'Ngăn đông tủ lạnh',
       );
 
-      final batches =
-          await repository.watchBatchesForFood(userId, 'food_2').first;
+      final batches = await repository
+          .watchBatchesForFood(userId, 'food_2')
+          .first;
       expect(batches.single.locationName, 'Ngăn đông tủ lạnh');
       expect(batches.single.quantity, 500.0);
 
@@ -170,9 +167,7 @@ void main() {
       expect(afterMovements.length, beforeCount);
     });
 
-    test(
-        'FR-04: Deleting occupied storage location is blocked; empty location deletes cleanly',
-        () async {
+    test('FR-04: Deleting occupied storage location is blocked; empty location deletes cleanly', () async {
       // Ngăn mát tủ lạnh đang chứa các lô thực phẩm -> chặn xóa
       expect(
         () => repository.deleteStorageLocation(

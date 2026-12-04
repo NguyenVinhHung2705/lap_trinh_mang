@@ -17,7 +17,7 @@ class BarcodeScannerDialog extends ConsumerStatefulWidget {
 
   final void Function(String barcode, String detectedFoodName) onScanned;
   final void Function(Map<String, String> product, bool isKnown)?
-      onProductResolved;
+  onProductResolved;
 
   static Future<void> show(
     BuildContext context, {
