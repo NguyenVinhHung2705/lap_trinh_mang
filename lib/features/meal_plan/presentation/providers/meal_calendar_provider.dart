@@ -1,8 +1,12 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart'
+    show currentUserIdProvider;
 import '../../data/meal_repository.dart';
 import '../../data/models/meal.dart';
+
+export '../../../auth/presentation/providers/auth_providers.dart'
+    show currentUserIdProvider;
 
 /// Display mode for the meal planning calendar (`MOD-04-01`).
 enum CalendarViewMode {
@@ -104,18 +108,6 @@ final mealRepositoryProvider = Provider<MealRepository>((ref) {
   return MealRepository();
 });
 
-/// Provides the authenticated user's UID from Firebase Auth (`MOD-05` contract).
-/// Falls back to 'guest_demo' when offline or unauthenticated for full demo interactivity.
-final currentUserIdProvider = Provider<String?>((ref) {
-  try {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null && uid.isNotEmpty) {
-      return uid;
-    }
-  } catch (_) {}
-  return 'guest_demo';
-});
-
 /// Controller provider for [MealCalendarState].
 final mealCalendarControllerProvider =
     NotifierProvider<MealCalendarController, MealCalendarState>(
@@ -125,7 +117,7 @@ final mealCalendarControllerProvider =
 /// Streams meals in the active week/month range for the current user (`MOD-04-01`).
 final mealsInRangeProvider = StreamProvider.autoDispose<List<Meal>>((ref) {
   final userId = ref.watch(currentUserIdProvider);
-  if (userId == null || userId.isEmpty) {
+  if (userId.isEmpty) {
     return Stream.value(const <Meal>[]);
   }
 

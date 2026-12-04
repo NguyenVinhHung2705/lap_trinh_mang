@@ -78,7 +78,7 @@ class _AddDishScreenState extends ConsumerState<AddDishScreen> {
 
   Future<void> _loadCatalog() async {
     final userId = ref.read(currentUserIdProvider);
-    if (userId == null || userId.isEmpty) return;
+    if (userId.isEmpty) return;
 
     setState(() {
       _isLoading = true;
@@ -94,8 +94,9 @@ class _AddDishScreenState extends ConsumerState<AddDishScreen> {
         if (!mounted) return;
         setState(() => _recipes = result);
       } else {
-        final result =
-            await ref.read(foodCatalogReaderProvider).searchFoods(query: query);
+        final result = await ref
+            .read(foodCatalogReaderProvider)
+            .searchFoods(userId: userId, query: query);
         if (!mounted) return;
         setState(() => _foods = result);
       }

@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../shared/network/server_client.dart';
 
 import '../models/food_shortage_item.dart';
 import 'pantry_adapter.dart';
@@ -34,7 +34,7 @@ class SupabaseRecipeShortageAdapter implements RecipeShortageReader {
 
   final SupabaseClient? _customSupabase;
   SupabaseClient get _supabase =>
-      _customSupabase ?? Supabase.instance.client;
+      _customSupabase ?? ServerClient.instance;
   final PantryReader _pantryReader;
 
   @override

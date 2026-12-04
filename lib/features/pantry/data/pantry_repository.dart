@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 
 import 'models/food_item.dart';
 import 'models/food_batch.dart';
@@ -13,7 +13,7 @@ class PantryRepository {
       : _customClient = supabaseClient;
 
   final SupabaseClient? _customClient;
-  SupabaseClient get _client => _customClient ?? Supabase.instance.client;
+  SupabaseClient get _client => _customClient ?? ServerClient.instance;
 
   // Bộ nhớ đệm cục bộ (Fallback/Offline/Mock Testing)
   static final List<FoodItem> _memoryFoods = List.from(
@@ -540,9 +540,11 @@ class PantryRepository {
 
     if (existingRows.isNotEmpty) {
       foodId = existingRows.first['id'] as String;
+      final existingUnit =
+          (existingRows.first['don_vi_co_so'] as String?)?.trim() ?? '';
       final updateMap = <String, dynamic>{
         'ten_danh_muc': categoryName,
-        'don_vi_co_so': trimmedUnit,
+        if (existingUnit.isEmpty) 'don_vi_co_so': trimmedUnit,
       };
       if (trimmedBarcode != null) {
         updateMap['ma_vach'] = trimmedBarcode;

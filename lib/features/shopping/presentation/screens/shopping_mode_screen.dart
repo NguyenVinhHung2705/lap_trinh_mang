@@ -385,7 +385,7 @@ class _ShoppingModeScreenState extends ConsumerState<ShoppingModeScreen> {
                     locationsAsync.when(
                       data: (locs) => DropdownButtonFormField<String>(
                         key: ValueKey(selectedLocationId),
-                        initialValue: selectedLocationId != null &&
+                        value: selectedLocationId != null &&
                                 locs.any((l) => l.id == selectedLocationId)
                             ? selectedLocationId
                             : null,

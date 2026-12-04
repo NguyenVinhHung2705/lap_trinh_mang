@@ -1,6 +1,6 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../shared/network/tcp_auth.dart';
 import '../../data/models/recipe.dart';
 import '../../data/recipe_repository.dart';
 import '../../domain/recipe_service.dart';
