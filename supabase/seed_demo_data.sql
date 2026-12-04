@@ -5,20 +5,24 @@
 -- File này an toàn để chạy nhiều lần (idempotent: sử dụng ON CONFLICT DO NOTHING / DO UPDATE)
 -- ════════════════════════════════════════════════════════════════════
 
--- 1. ĐƠN VỊ TÍNH (don_vi)
-INSERT INTO don_vi (id, ten, ky_hieu, nhom_do_luong) VALUES
-  ('unit_g', 'Gram', 'g', 'MASS'),
-  ('unit_kg', 'Kilogram', 'kg', 'MASS'),
-  ('unit_ml', 'Mililit', 'ml', 'VOLUME'),
-  ('unit_l', 'Lít', 'l', 'VOLUME'),
-  ('unit_qua', 'Quả', 'quả', 'COUNT'),
-  ('unit_goi', 'Gói', 'gói', 'COUNT'),
-  ('unit_hop', 'Hộp', 'hộp', 'COUNT'),
-  ('unit_chail', 'Chai', 'chai', 'COUNT')
+-- 1. ĐƠN VỊ TÍNH (don_vi) — Chuẩn he_so_quy_doi (gốc nhỏ: g = 1, ml = 1)
+ALTER TABLE don_vi ADD COLUMN IF NOT EXISTS he_so_quy_doi NUMERIC DEFAULT 1.0;
+
+INSERT INTO don_vi (id, ten, ky_hieu, nhom_do_luong, he_so_quy_doi) VALUES
+  ('unit_g', 'Gram', 'g', 'MASS', 1.0),
+  ('unit_kg', 'Kilogram', 'kg', 'MASS', 1000.0),
+  ('unit_mg', 'Miligram', 'mg', 'MASS', 0.001),
+  ('unit_ml', 'Mililit', 'ml', 'VOLUME', 1.0),
+  ('unit_l', 'Lít', 'l', 'VOLUME', 1000.0),
+  ('unit_qua', 'Quả', 'quả', 'COUNT', 1.0),
+  ('unit_goi', 'Gói', 'gói', 'COUNT', 1.0),
+  ('unit_hop', 'Hộp', 'hộp', 'COUNT', 1.0),
+  ('unit_chail', 'Chai', 'chai', 'COUNT', 1.0)
 ON CONFLICT (id) DO UPDATE SET
   ten = EXCLUDED.ten,
   ky_hieu = EXCLUDED.ky_hieu,
-  nhom_do_luong = EXCLUDED.nhom_do_luong;
+  nhom_do_luong = EXCLUDED.nhom_do_luong,
+  he_so_quy_doi = EXCLUDED.he_so_quy_doi;
 
 -- 2. THỰC PHẨM TOÀN CỤC (thuc_pham_global)
 INSERT INTO thuc_pham_global (id, ten, ten_danh_muc, don_vi_co_so, hinh_anh, ton_kho_toi_thieu) VALUES
@@ -82,3 +86,36 @@ INSERT INTO nguyen_lieu_cong_thuc (cong_thuc_id, thuc_pham_id, ten_thuc_pham, do
   ('a1b2c3d4-0004-4000-8000-000000000004', 'food_ca_chua', 'Cà chua Đà Lạt', 'unit_g', 'g', 100),
   ('a1b2c3d4-0004-4000-8000-000000000004', 'food_hanh_la', 'Hành lá', 'unit_g', 'g', 20),
   ('a1b2c3d4-0004-4000-8000-000000000004', 'food_dau_an', 'Dầu ăn', 'unit_ml', 'ml', 20);
+
+-- 5. DỮ LIỆU KHO MẪU (MOD-01 + FEFO MOD-04) CHO TÀI KHOẢN DEMO
+-- Gồm 2 tài khoản: khoi ho (h9Y4TMhG6KN7JqpUqdO6dXVw2Fr1) và tester (Qc9BCiRH5ib3OrMsfdTNSLy4yEA3)
+-- Có sẵn 2 lô Thịt bò tươi (1 lô sắp hết hạn +2 ngày, 1 lô +20 ngày) để demo Cảnh báo HSD & FEFO.
+DO $$
+DECLARE
+  v_uid TEXT;
+BEGIN
+  FOREACH v_uid IN ARRAY ARRAY['h9Y4TMhG6KN7JqpUqdO6dXVw2Fr1', 'Qc9BCiRH5ib3OrMsfdTNSLy4yEA3']
+  LOOP
+    IF NOT EXISTS (SELECT 1 FROM lo_thuc_pham WHERE user_id = v_uid) THEN
+      INSERT INTO lo_thuc_pham (user_id, thuc_pham_id, ten_thuc_pham, so_luong, don_vi, ngay_het_han, vi_tri, ghi_chu) VALUES
+        (v_uid, 'food_thit_bo', 'Thịt bò tươi', 200, 'g', CURRENT_DATE + 2, 'Ngăn mát tủ lạnh', 'Lô cận hạn (demo FEFO trừ trước)'),
+        (v_uid, 'food_thit_bo', 'Thịt bò tươi', 500, 'g', CURRENT_DATE + 20, 'Ngăn đông', 'Lô hạn xa (demo FEFO trừ sau)'),
+        (v_uid, 'food_banh_pho', 'Bánh phở tươi', 600, 'g', CURRENT_DATE + 3, 'Ngăn mát tủ lạnh', 'Đủ nấu Phở bò'),
+        (v_uid, 'food_trung_ga', 'Trứng gà công nghiệp', 10, 'quả', CURRENT_DATE + 12, 'Ngăn mát tủ lạnh', 'Dữ liệu mẫu'),
+        (v_uid, 'food_thit_heo', 'Thịt heo nạc dăm', 400, 'g', CURRENT_DATE + 5, 'Ngăn mát tủ lạnh', 'Dữ liệu mẫu'),
+        (v_uid, 'food_hanh_la', 'Hành lá', 100, 'g', CURRENT_DATE + 4, 'Ngăn mát tủ lạnh', 'Dữ liệu mẫu'),
+        (v_uid, 'food_ca_chua', 'Cà chua Đà Lạt', 350, 'g', CURRENT_DATE + 6, 'Ngăn mát tủ lạnh', 'Dữ liệu mẫu'),
+        (v_uid, 'food_nuoc_mam', 'Nước mắm cá cơm', 500, 'ml', CURRENT_DATE + 180, 'Kệ bếp / Tủ khô', 'Dữ liệu mẫu');
+
+      INSERT INTO bien_dong_kho (user_id, thuc_pham_id, ten_thuc_pham, loai_bien_dong, so_luong_nhap, so_luong_xuat, ghi_chu) VALUES
+        (v_uid, 'food_thit_bo', 'Thịt bò tươi', 'IMPORT', 200, 0, 'Khởi tạo dữ liệu mẫu (cận hạn)'),
+        (v_uid, 'food_thit_bo', 'Thịt bò tươi', 'IMPORT', 500, 0, 'Khởi tạo dữ liệu mẫu (ngăn đông)'),
+        (v_uid, 'food_banh_pho', 'Bánh phở tươi', 'IMPORT', 600, 0, 'Khởi tạo dữ liệu mẫu'),
+        (v_uid, 'food_trung_ga', 'Trứng gà công nghiệp', 'IMPORT', 10, 0, 'Khởi tạo dữ liệu mẫu'),
+        (v_uid, 'food_thit_heo', 'Thịt heo nạc dăm', 'IMPORT', 400, 0, 'Khởi tạo dữ liệu mẫu'),
+        (v_uid, 'food_hanh_la', 'Hành lá', 'IMPORT', 100, 0, 'Khởi tạo dữ liệu mẫu'),
+        (v_uid, 'food_ca_chua', 'Cà chua Đà Lạt', 'IMPORT', 350, 0, 'Khởi tạo dữ liệu mẫu'),
+        (v_uid, 'food_nuoc_mam', 'Nước mắm cá cơm', 'IMPORT', 500, 0, 'Khởi tạo dữ liệu mẫu');
+    END IF;
+  END LOOP;
+END $$;

@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../shared/network/server_client.dart';
 
 import 'models/recipe.dart';
 import 'models/recipe_ingredient.dart';
@@ -40,7 +40,7 @@ class RecipeRepository {
 
   final SupabaseClient? _customClient;
   SupabaseClient get _supabase =>
-      _customClient ?? Supabase.instance.client;
+      _customClient ?? ServerClient.instance;
 
   // In-memory fallback / mock store for offline & guest usage
   static final List<Recipe> _memoryRecipes = List<Recipe>.from(RecipeMockData.initialRecipes);

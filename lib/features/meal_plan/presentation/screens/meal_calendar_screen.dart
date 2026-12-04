@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/models/meal.dart';
+import '../../domain/reminder_service.dart';
 import '../providers/meal_calendar_provider.dart';
+import '../widgets/reminder_bottom_sheet.dart';
 import 'meal_detail_screen.dart';
 
 /// Callback invoked when the user taps a meal slot on the calendar.
@@ -68,7 +70,7 @@ class MealCalendarScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: userId == null || userId.isEmpty
+      body: userId.isEmpty
           ? const Center(
               child: Padding(
                 padding: EdgeInsets.all(24),
@@ -81,6 +83,7 @@ class MealCalendarScreen extends ConsumerWidget {
             )
           : Column(
               children: [
+                _DueReminderBanner(userId: userId),
                 _CalendarHeader(
                   state: calendarState,
                   onPrevious: controller.previousPeriod,
@@ -136,6 +139,55 @@ class MealCalendarScreen extends ConsumerWidget {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _DueReminderBanner extends ConsumerWidget {
+  const _DueReminderBanner({required this.userId});
+
+  final String userId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final dueAsync = ref.watch(dueInAppRemindersProvider);
+    final reminders = dueAsync.valueOrNull ?? const <MealReminderNotification>[];
+    if (reminders.isEmpty) return const SizedBox.shrink();
+
+    final latest = reminders.first;
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFFFFFBEB),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.notifications_active_outlined,
+            color: Color(0xFFD97706),
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              latest.message,
+              style: const TextStyle(
+                color: MealCalendarScreen._textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () {
+              ref.read(reminderServiceProvider).markAsRead(
+                    userId: userId,
+                    notificationId: latest.id,
+                  );
+            },
+            child: const Text('Đã xem'),
+          ),
+        ],
+      ),
     );
   }
 }

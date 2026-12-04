@@ -224,7 +224,7 @@ class _AddEditShoppingItemScreenState
                           orElse: () => units.first,
                         );
                         return DropdownButtonFormField<String>(
-                          initialValue: resolvedUnit.id,
+                          value: resolvedUnit.id,
                           decoration: InputDecoration(
                             labelText: 'Đơn vị *',
                             border: OutlineInputBorder(

@@ -4,6 +4,7 @@ import 'package:smart_food_life/features/meal_plan/data/models/consumption_reque
 import 'package:smart_food_life/features/meal_plan/data/models/meal.dart';
 import 'package:smart_food_life/features/meal_plan/data/models/meal_item.dart';
 import 'package:smart_food_life/features/meal_plan/domain/meal_service.dart';
+import 'package:smart_food_life/features/meal_plan/domain/reminder_service.dart';
 import 'package:smart_food_life/features/meal_plan/domain/stock_deduction_service.dart';
 
 /// In-memory mock for [PantryBatchReader] to verify FEFO allocation and test cases.
@@ -140,16 +141,16 @@ void main() {
           id: 'batch_beef_1',
           foodId: 'food_beef',
           locationId: 'fridge_top',
-          importDate: DateTime(2026, 11, 10),
-          expiryDate: DateTime(2026, 11, 20),
+          importDate: DateTime.now().subtract(const Duration(days: 2)),
+          expiryDate: DateTime.now().add(const Duration(days: 5)),
           availableQuantity: 500.0, // Enough (needs 300g)
         ),
         PantryBatchInfo(
           id: 'batch_carrot_1',
           foodId: 'food_carrot',
           locationId: 'pantry_shelf',
-          importDate: DateTime(2026, 11, 10),
-          expiryDate: DateTime(2026, 11, 20),
+          importDate: DateTime.now().subtract(const Duration(days: 2)),
+          expiryDate: DateTime.now().add(const Duration(days: 5)),
           availableQuantity: 50.0, // Shortage! (needs 200g, shortage = 150g)
         ),
       ]);
@@ -289,9 +290,213 @@ void main() {
       expect(allocations[1].quantityToDeduct, 200.0);
     });
   });
+
+  group('MOD-04 Audit Fixes & Integration Contracts (TC-MPL-01..04)', () {
+    tearDown(() {
+      MealRepository.resetMemoryCache();
+      ReminderService.resetMemoryCache();
+    });
+
+    test('TC-MPL-01: Unit conversion handles kg <-> g and l <-> ml accurately (1000x factor)', () async {
+      final estimator = ConsumptionEstimator(
+        recipeReader: _FakeRecipeCatalogReader(),
+        foodReader: _FakeFoodCatalogReader(),
+      );
+
+      final meal = Meal(
+        id: '2026-12-02_LUNCH',
+        userId: 'mock_user_1',
+        mealDate: DateTime(2026, 12, 2),
+        slot: MealSlot.lunch,
+      );
+
+      // 500 g rice (base unit kg = 1000) -> 0.5 kg; 0.5 kg beef (base unit g = 1) -> 500 g
+      // 0.25 l milk (base unit ml = 1) -> 250 ml
+      final items = [
+        MealItem.standaloneFood(
+          id: 'i1',
+          mealId: meal.id,
+          foodId: 'food_gao',
+          unitId: 'unit_g',
+          quantity: 500,
+          displayName: 'Gạo',
+        ),
+        MealItem.standaloneFood(
+          id: 'i2',
+          mealId: meal.id,
+          foodId: 'food_thit_bo',
+          unitId: 'unit_kg',
+          quantity: 0.5,
+          displayName: 'Thịt bò',
+        ),
+        MealItem.standaloneFood(
+          id: 'i3',
+          mealId: meal.id,
+          foodId: 'food_sua',
+          unitId: 'unit_l',
+          quantity: 0.25,
+          displayName: 'Sữa tươi',
+        ),
+      ];
+
+      final estimated = await estimator.buildExpectedItems(items);
+      final byFood = {for (final e in estimated) e.foodId: e};
+
+      expect(byFood['food_gao']!.expectedQuantity, closeTo(0.5, 1e-6));
+      expect(byFood['food_gao']!.baseUnitSymbol, 'kg');
+      expect(byFood['food_thit_bo']!.expectedQuantity, closeTo(500.0, 1e-6));
+      expect(byFood['food_thit_bo']!.baseUnitSymbol, 'g');
+      expect(byFood['food_sua']!.expectedQuantity, closeTo(250.0, 1e-6));
+      expect(byFood['food_sua']!.baseUnitSymbol, 'ml');
+    });
+
+    test('TC-MPL-02: Mock stores are isolated by userId and reset cleanly', () async {
+      final repo = _DummyMealRepository();
+      final date = DateTime(2026, 12, 10);
+
+      final mealA = await repo.getOrCreateMeal(
+        userId: 'mock_user_a',
+        date: date,
+        slot: MealSlot.dinner,
+      );
+      await repo.addMealItem(
+        userId: 'mock_user_a',
+        item: MealItem.recipe(
+          id: 'new',
+          mealId: mealA.id,
+          recipeId: 'recipe_pho_bo',
+          servings: 2,
+          displayName: 'Phở bò tái',
+        ),
+      );
+
+      final itemsA = await repo.getMealItems(userId: 'mock_user_a', mealId: mealA.id);
+      final itemsB = await repo.getMealItems(userId: 'mock_user_b', mealId: mealA.id);
+      expect(itemsA.length, 1);
+      expect(itemsA.first.displayName, 'Phở bò tái');
+      expect(itemsB, isEmpty);
+
+      MealRepository.resetMemoryCache();
+      final itemsAfterReset =
+          await repo.getMealItems(userId: 'mock_user_a', mealId: mealA.id);
+      expect(itemsAfterReset, isEmpty);
+    });
+
+    test('TC-MPL-04: Reminder lifecycle cancels old OS notification on reschedule and cancel', () async {
+      final repo = _DummyMealRepository();
+      final scheduler = _FakeLocalScheduler();
+      final reminderService = ReminderService(
+        mealRepository: repo,
+        scheduler: scheduler,
+      );
+
+      final oldDate = DateTime.now().add(const Duration(days: 2));
+      final oldMeal = await repo.getOrCreateMeal(
+        userId: 'mock_user_rem',
+        date: oldDate,
+        slot: MealSlot.lunch,
+      );
+      final futureTime = DateTime.now().add(const Duration(hours: 12));
+      await reminderService.scheduleMealReminder(meal: oldMeal, reminderAt: futureTime);
+      expect(scheduler.scheduledIds, contains(ReminderService.notificationIntId(oldMeal.id)));
+
+      final service = MealService(
+        mealRepository: repo,
+        recipeReader: _FakeRecipeCatalogReader(),
+        foodReader: _FakeFoodCatalogReader(),
+      );
+
+      final newDate = DateTime.now().add(const Duration(days: 3));
+      final moved = await service.rescheduleMeal(
+        userId: 'mock_user_rem',
+        mealId: oldMeal.id,
+        newDate: newDate,
+        newSlot: MealSlot.dinner,
+        onReminderRescheduled: (u) => reminderService.rescheduleFromPrevious(
+          oldMealId: oldMeal.id,
+          updatedMeal: u,
+        ),
+      );
+
+      expect(scheduler.cancelledIds, contains(ReminderService.notificationIntId(oldMeal.id)));
+      expect(scheduler.scheduledIds, contains(ReminderService.notificationIntId(moved.id)));
+
+      await service.cancelMeal(
+        userId: 'mock_user_rem',
+        mealId: moved.id,
+        onCancelReminders: (id) => reminderService.cancelMealReminder(
+          userId: 'mock_user_rem',
+          mealId: id,
+        ),
+      );
+      expect(scheduler.cancelledIds, contains(ReminderService.notificationIntId(moved.id)));
+    });
+  });
 }
 
 /// Minimal mock to satisfy constructor dependency in offline tests.
 class _DummyMealRepository extends MealRepository {
-  _DummyMealRepository() : super(firestore: null);
+  _DummyMealRepository() : super(supabase: null);
+}
+
+class _FakeRecipeCatalogReader implements RecipeCatalogReader {
+  @override
+  Future<RecipeSummary?> getRecipe(String recipeId) async => null;
+
+  @override
+  Future<List<RecipeIngredientDto>> getRecipeIngredients(String recipeId) async =>
+      const [];
+
+  @override
+  Future<List<RecipeSummary>> searchAccessibleRecipes(String userId,
+          {String query = ''}) async =>
+      const [];
+}
+
+class _FakeFoodCatalogReader implements FoodCatalogReader {
+  static const Map<String, FoodSummary> _foods = {
+    'food_gao': FoodSummary(id: 'food_gao', name: 'Gạo', baseUnitId: 'unit_kg'),
+    'food_thit_bo':
+        FoodSummary(id: 'food_thit_bo', name: 'Thịt bò', baseUnitId: 'unit_g'),
+    'food_sua': FoodSummary(id: 'food_sua', name: 'Sữa tươi', baseUnitId: 'unit_ml'),
+  };
+
+  @override
+  Future<List<UnitInfo>> getCompatibleUnits(String baseUnitId) async => const [];
+
+  @override
+  Future<FoodSummary?> getFood(String foodId) async => _foods[foodId];
+
+  @override
+  Future<UnitInfo?> getUnit(String unitId) async =>
+      SupabaseFoodCatalogReader.fallbackUnit(unitId);
+
+  @override
+  Future<List<FoodSummary>> searchFoods(
+          {String userId = '', String query = ''}) async =>
+      _foods.values.toList();
+}
+
+class _FakeLocalScheduler implements LocalNotificationScheduler {
+  final Set<int> scheduledIds = {};
+  final Set<int> cancelledIds = {};
+
+  @override
+  Future<void> cancel(int id) async {
+    scheduledIds.remove(id);
+    cancelledIds.add(id);
+  }
+
+  @override
+  Future<bool> ensurePermission() async => true;
+
+  @override
+  Future<void> schedule({
+    required int id,
+    required String title,
+    required String body,
+    required DateTime scheduledAt,
+  }) async {
+    scheduledIds.add(id);
+  }
 }

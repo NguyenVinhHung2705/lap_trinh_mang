@@ -157,7 +157,7 @@ class _RecipeShortageImportScreenState
                           }
                           return DropdownButtonFormField<String>(
                             key: ValueKey(effectiveId),
-                            initialValue: effectiveId,
+                            value: effectiveId,
                             isExpanded: true,
                             decoration: InputDecoration(
                               labelText: 'Chọn công thức',

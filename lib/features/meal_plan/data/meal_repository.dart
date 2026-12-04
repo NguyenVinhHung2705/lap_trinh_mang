@@ -1,4 +1,6 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'dart:async';
+
+import '../../../shared/network/server_client.dart';
 
 import 'meal_mock_data.dart';
 import 'models/meal.dart';
@@ -37,36 +39,66 @@ class MealSlotConflictException extends MealPlanException {
 
 /// Supabase (PostgreSQL) data access layer for MOD-04.
 ///
-/// Tables (see `SPRINT_FINAL.md` + `supabase/mod04_meal_plan.sql`):
+/// Tables (`SPRINT_FINAL.md` + `supabase/mod04_meal_plan.sql`):
 /// - `meals`      (id, user_id, ngay_an, buoi, trang_thai, gio_nhac, hoan_thanh_luc)
 /// - `meal_items` (id, meal_id, loai, tham_chieu_id, ten, so_luong, don_vi_id)
-///
-/// The app-level [Meal.id] stays `YYYY-MM-DD_SLOT`; the database row id is
-/// `{userId}_{Meal.id}` so that the primary key is unique across users.
 class MealRepository {
   MealRepository({SupabaseClient? supabase}) : _customSupabase = supabase;
 
   final SupabaseClient? _customSupabase;
-  SupabaseClient get _db => _customSupabase ?? Supabase.instance.client;
+  SupabaseClient get _db => _customSupabase ?? ServerClient.instance;
 
   static const String mealsTable = 'meals';
   static const String itemsTable = 'meal_items';
+  static const String rescheduleRpc = 'reschedule_meal_atomic';
 
-  // In-memory fallback / mock store for offline & guest usage.
-  static final List<Meal> _memoryMeals =
-      List<Meal>.from(MealPlanMockData.initialMeals);
-  static final Map<String, List<MealItem>> _memoryMealItems =
-      MealPlanMockData.initialMealItems
-          .map((k, v) => MapEntry(k, List<MealItem>.from(v)));
+  // Isolated per-user in-memory stores for Local/Mock mode only (`MPL-DATA-004`).
+  static final Map<String, List<Meal>> _memoryMealsByUser = {};
+  static final Map<String, Map<String, List<MealItem>>> _memoryItemsByUser = {};
+  static final StreamController<String> _mockUpdates =
+      StreamController<String>.broadcast();
 
-  bool _isMockUser(String userId) {
+  /// Clears all in-memory mock data when switching/signing out accounts (`AUTH-BUG-003`).
+  static void resetMemoryCache() {
+    _memoryMealsByUser.clear();
+    _memoryItemsByUser.clear();
+    if (!_mockUpdates.isClosed) {
+      _mockUpdates.add('*');
+    }
+  }
+
+  static bool isMockUser(String userId) {
     return userId.isEmpty ||
         userId.startsWith('mock_') ||
         userId.startsWith('guest_');
   }
 
+  static List<Meal> _mealsForMockUser(String userId) {
+    return _memoryMealsByUser.putIfAbsent(
+      userId,
+      () => List<Meal>.from(MealPlanMockData.initialMealsForUser(userId)),
+    );
+  }
+
+  static Map<String, List<MealItem>> _itemsForMockUser(String userId) {
+    if (!_memoryMealsByUser.containsKey(userId)) {
+      _mealsForMockUser(userId);
+    }
+    return _memoryItemsByUser.putIfAbsent(
+      userId,
+      () => MealPlanMockData.initialMealItemsForSeed()
+          .map((k, v) => MapEntry(k, List<MealItem>.from(v))),
+    );
+  }
+
+  static void _notifyMockChange(String userId) {
+    if (!_mockUpdates.isClosed) {
+      _mockUpdates.add(userId);
+    }
+  }
+
   // ---------------------------------------------------------------------------
-  // Row <-> model mapping (public so other MOD-04 services reuse it)
+  // Row <-> model mapping
   // ---------------------------------------------------------------------------
 
   /// Database primary key of a meal row.
@@ -111,8 +143,9 @@ class MealRepository {
       'meal_id': rowMealId(userId, item.mealId),
       'loai': item.isRecipe ? 'RECIPE' : 'FOOD',
       'tham_chieu_id': item.isRecipe ? item.recipeId : item.foodId,
-      // `ten` is NOT NULL in the shared schema; UI resolves display names itself.
-      'ten': (item.isRecipe ? item.recipeId : item.foodId) ?? 'Món ăn',
+      'ten': (item.displayName != null && item.displayName!.trim().isNotEmpty)
+          ? item.displayName!.trim()
+          : ((item.isRecipe ? item.recipeId : item.foodId) ?? 'Món ăn'),
       'so_luong': item.quantity,
       'don_vi_id': item.unitId,
     };
@@ -121,16 +154,36 @@ class MealRepository {
   static MealItem itemFromRow(String userId, Map<String, dynamic> row) {
     final isRecipe = (row['loai'] as String?)?.toUpperCase() == 'RECIPE';
     final refId = row['tham_chieu_id'] as String?;
+    final rawTen = (row['ten'] as String?)?.trim();
+    final rawUnitId = row['don_vi_id'] as String?;
     return MealItem.fromMap(
       {
         'ma_bua_an': appMealId(userId, row['meal_id'] as String),
         'ma_cong_thuc': isRecipe ? refId : null,
         'ma_thuc_pham': isRecipe ? null : refId,
-        'ma_don_vi': isRecipe ? null : row['don_vi_id'],
+        'ma_don_vi': isRecipe ? null : rawUnitId,
         'so_luong': (row['so_luong'] as num?) ?? 1,
+        if (rawTen != null && rawTen.isNotEmpty) 'ten': rawTen,
+        if (!isRecipe && rawUnitId != null)
+          'ky_hieu_don_vi': _unitSymbolFromId(rawUnitId),
       },
       id: row['id'] as String,
     );
+  }
+
+  static String _unitSymbolFromId(String raw) {
+    return switch (raw.trim().toLowerCase()) {
+      'unit_g' => 'g',
+      'unit_kg' => 'kg',
+      'unit_mg' => 'mg',
+      'unit_ml' => 'ml',
+      'unit_l' => 'l',
+      'unit_qua' => 'quả',
+      'unit_goi' => 'gói',
+      'unit_hop' => 'hộp',
+      'unit_chail' || 'unit_chai' => 'chai',
+      _ => raw.trim(),
+    };
   }
 
   static DateTime? _toLocal(Object? raw) {
@@ -151,8 +204,8 @@ class MealRepository {
     required DateTime endDate,
     bool includeCancelled = false,
   }) async {
-    if (_isMockUser(userId)) {
-      return _filterMemoryMeals(startDate, endDate, includeCancelled);
+    if (isMockUser(userId)) {
+      return _filterMemoryMeals(userId, startDate, endDate, includeCancelled);
     }
 
     try {
@@ -168,21 +221,20 @@ class MealRepository {
       return includeCancelled
           ? meals
           : meals.where((m) => !m.isCancelled).toList();
-    } catch (_) {
-      return _filterMemoryMeals(startDate, endDate, includeCancelled);
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không tải được lịch bữa ăn: ${e.message}');
     }
   }
 
-  /// Streams meals for [userId] within [startDate]..[endDate] (Supabase Realtime).
+  /// Streams meals for [userId] within [startDate]..[endDate].
   Stream<List<Meal>> watchMealsInRange({
     required String userId,
     required DateTime startDate,
     required DateTime endDate,
     bool includeCancelled = false,
   }) {
-    if (_isMockUser(userId)) {
-      return Stream.value(
-          _filterMemoryMeals(startDate, endDate, includeCancelled));
+    if (isMockUser(userId)) {
+      return _watchMockMeals(userId, startDate, endDate, includeCancelled);
     }
 
     final startKey = Meal.formatLocalDate(startDate);
@@ -205,16 +257,33 @@ class MealRepository {
           return includeCancelled
               ? meals
               : meals.where((m) => !m.isCancelled).toList();
-        })
-        .handleError((_) => <Meal>[]);
+        });
+  }
+
+  Stream<List<Meal>> _watchMockMeals(
+    String userId,
+    DateTime startDate,
+    DateTime endDate,
+    bool includeCancelled,
+  ) async* {
+    yield _filterMemoryMeals(userId, startDate, endDate, includeCancelled);
+    await for (final changedUid in _mockUpdates.stream) {
+      if (changedUid == '*' || changedUid == userId) {
+        yield _filterMemoryMeals(userId, startDate, endDate, includeCancelled);
+      }
+    }
   }
 
   List<Meal> _filterMemoryMeals(
-      DateTime startDate, DateTime endDate, bool includeCancelled) {
+    String userId,
+    DateTime startDate,
+    DateTime endDate,
+    bool includeCancelled,
+  ) {
     final startKey = Meal.formatLocalDate(startDate);
     final endKey = Meal.formatLocalDate(endDate);
 
-    return _memoryMeals.where((m) {
+    return _mealsForMockUser(userId).where((m) {
       if (!includeCancelled && m.isCancelled) return false;
       final mealKey = Meal.formatLocalDate(m.mealDate);
       return mealKey.compareTo(startKey) >= 0 &&
@@ -222,7 +291,7 @@ class MealRepository {
     }).toList();
   }
 
-  Meal? _memoryMeal(String mealId) => _memoryMeals
+  Meal? _memoryMeal(String userId, String mealId) => _mealsForMockUser(userId)
       .cast<Meal?>()
       .firstWhere((m) => m?.id == mealId, orElse: () => null);
 
@@ -240,12 +309,12 @@ class MealRepository {
     required String userId,
     required String mealId,
   }) async {
-    if (_isMockUser(userId)) return _memoryMeal(mealId);
+    if (isMockUser(userId)) return _memoryMeal(userId, mealId);
 
     try {
-      return await _fetchMeal(userId, mealId) ?? _memoryMeal(mealId);
-    } catch (_) {
-      return _memoryMeal(mealId);
+      return await _fetchMeal(userId, mealId);
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không đọc được bữa ăn: ${e.message}');
     }
   }
 
@@ -258,7 +327,7 @@ class MealRepository {
     final normalizedDate = Meal.normalizeLocalDate(date);
     final mealId = Meal.buildDeterministicId(normalizedDate, slot);
 
-    if (_isMockUser(userId)) {
+    if (isMockUser(userId)) {
       return _memoryGetOrCreate(userId, mealId, normalizedDate, slot);
     }
 
@@ -275,16 +344,21 @@ class MealRepository {
       );
       await _db.from(mealsTable).upsert(mealToRow(newMeal));
       return newMeal;
-    } catch (_) {
-      return _memoryGetOrCreate(userId, mealId, normalizedDate, slot);
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không tạo được bữa ăn: ${e.message}');
     }
   }
 
   Meal _memoryGetOrCreate(
-      String userId, String mealId, DateTime normalizedDate, MealSlot slot) {
-    final existingIdx = _memoryMeals.indexWhere((m) => m.id == mealId);
-    if (existingIdx != -1 && !_memoryMeals[existingIdx].isCancelled) {
-      return _memoryMeals[existingIdx];
+    String userId,
+    String mealId,
+    DateTime normalizedDate,
+    MealSlot slot,
+  ) {
+    final meals = _mealsForMockUser(userId);
+    final existingIdx = meals.indexWhere((m) => m.id == mealId);
+    if (existingIdx != -1 && !meals[existingIdx].isCancelled) {
+      return meals[existingIdx];
     }
     final newMeal = Meal(
       id: mealId,
@@ -294,10 +368,11 @@ class MealRepository {
       status: MealStatus.planned,
     );
     if (existingIdx != -1) {
-      _memoryMeals[existingIdx] = newMeal;
+      meals[existingIdx] = newMeal;
     } else {
-      _memoryMeals.add(newMeal);
+      meals.add(newMeal);
     }
+    _notifyMockChange(userId);
     return newMeal;
   }
 
@@ -306,8 +381,9 @@ class MealRepository {
     required String userId,
     required String mealId,
   }) async {
-    final memoryItems = _memoryMealItems[mealId] ?? const <MealItem>[];
-    if (_isMockUser(userId)) return memoryItems;
+    if (isMockUser(userId)) {
+      return List<MealItem>.from(_itemsForMockUser(userId)[mealId] ?? const []);
+    }
 
     try {
       final rows = await _db
@@ -316,33 +392,44 @@ class MealRepository {
           .eq('meal_id', rowMealId(userId, mealId))
           .order('created_at');
       return rows.map<MealItem>((r) => itemFromRow(userId, r)).toList();
-    } catch (_) {
-      return memoryItems;
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không đọc được danh sách món: ${e.message}');
     }
   }
 
-  /// Streams items belonging to [mealId] (Supabase Realtime).
+  /// Streams items belonging to [mealId].
   Stream<List<MealItem>> watchMealItems({
     required String userId,
     required String mealId,
   }) {
-    final memoryItems = _memoryMealItems[mealId] ?? const <MealItem>[];
-    if (_isMockUser(userId)) return Stream.value(memoryItems);
+    if (isMockUser(userId)) {
+      return _watchMockMealItems(userId, mealId);
+    }
 
     return _db
         .from(itemsTable)
         .stream(primaryKey: ['id'])
         .eq('meal_id', rowMealId(userId, mealId))
         .map((rows) =>
-            rows.map<MealItem>((r) => itemFromRow(userId, r)).toList())
-        .handleError((_) => memoryItems);
+            rows.map<MealItem>((r) => itemFromRow(userId, r)).toList());
+  }
+
+  Stream<List<MealItem>> _watchMockMealItems(
+    String userId,
+    String mealId,
+  ) async* {
+    yield List<MealItem>.from(_itemsForMockUser(userId)[mealId] ?? const []);
+    await for (final changedUid in _mockUpdates.stream) {
+      if (changedUid == '*' || changedUid == userId) {
+        yield List<MealItem>.from(_itemsForMockUser(userId)[mealId] ?? const []);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
   // WRITE — none of these touch pantry stock (business invariant).
   // ---------------------------------------------------------------------------
 
-  /// Ensures [mealId] exists and is PLANNED; throws domain exceptions otherwise.
   Future<Meal> _requirePlannedMeal(String userId, String mealId) async {
     final meal = await _fetchMeal(userId, mealId);
     if (meal == null) throw const MealNotFoundException();
@@ -353,7 +440,7 @@ class MealRepository {
     return meal;
   }
 
-  /// Adds a recipe or standalone food item to a PLANNED meal (MOD-04-03, MOD-04-04).
+  /// Adds a recipe or standalone food item to a PLANNED meal (`MOD-04-03`, `MOD-04-04`).
   Future<MealItem> addMealItem({
     required String userId,
     required MealItem item,
@@ -363,35 +450,26 @@ class MealRepository {
         : item.id;
     final persistedItem = item.copyWith(id: itemId);
 
-    if (_isMockUser(userId)) {
-      _memoryMealItems.putIfAbsent(item.mealId, () => []).add(persistedItem);
+    if (isMockUser(userId)) {
+      _itemsForMockUser(userId)
+          .putIfAbsent(item.mealId, () => [])
+          .add(persistedItem);
+      _notifyMockChange(userId);
       return persistedItem;
     }
 
     try {
-      final existing = await _fetchMeal(userId, item.mealId);
-      if (existing == null) {
-        // Meal was created in memory earlier (offline) → persist it first.
-        final memMeal = _memoryMeal(item.mealId);
-        if (memMeal == null) throw const MealNotFoundException();
-        await _db.from(mealsTable).upsert(mealToRow(memMeal));
-      } else if (existing.isCompleted) {
-        throw const MealAlreadyCompletedException();
-      } else if (existing.isCancelled) {
-        throw const MealPlanException('Bữa ăn đã bị hủy, không thể thêm món.');
-      }
-
+      await _requirePlannedMeal(userId, item.mealId);
       await _db.from(itemsTable).insert(itemToRow(userId, persistedItem));
+      return persistedItem;
     } on MealPlanException {
       rethrow;
-    } catch (_) {
-      // Network/DB error → keep the item locally so the demo keeps working.
-      _memoryMealItems.putIfAbsent(item.mealId, () => []).add(persistedItem);
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không lưu được món vào kế hoạch: ${e.message}');
     }
-    return persistedItem;
   }
 
-  /// Updates quantity/servings of an item in a PLANNED meal (MOD-04-05).
+  /// Updates quantity/servings of an item in a PLANNED meal (`MOD-04-05`).
   Future<void> updateMealItemQuantity({
     required String userId,
     required String mealId,
@@ -402,45 +480,56 @@ class MealRepository {
       throw ArgumentError.value(quantity, 'quantity', 'Quantity must be > 0');
     }
 
-    final items = _memoryMealItems[mealId];
-    final idx = items?.indexWhere((i) => i.id == itemId) ?? -1;
-    if (idx != -1) items![idx] = items[idx].copyWith(quantity: quantity);
-
-    if (_isMockUser(userId)) return;
+    if (isMockUser(userId)) {
+      final items = _itemsForMockUser(userId)[mealId] ?? [];
+      final idx = items.indexWhere((i) => i.id == itemId);
+      if (idx == -1) throw const MealNotFoundException();
+      items[idx] = items[idx].copyWith(quantity: quantity);
+      _notifyMockChange(userId);
+      return;
+    }
 
     try {
       await _requirePlannedMeal(userId, mealId);
       await _db
           .from(itemsTable)
-          .update({'so_luong': quantity}).eq('id', itemId);
+          .update({'so_luong': quantity})
+          .eq('id', itemId)
+          .eq('meal_id', rowMealId(userId, mealId));
     } on MealPlanException {
       rethrow;
-    } catch (_) {
-      return;
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không cập nhật được số lượng: ${e.message}');
     }
   }
 
-  /// Removes a single item from a PLANNED meal (MOD-04-05).
+  /// Removes a single item from a PLANNED meal (`MOD-04-05`).
   Future<void> removeMealItem({
     required String userId,
     required String mealId,
     required String itemId,
   }) async {
-    _memoryMealItems[mealId]?.removeWhere((i) => i.id == itemId);
-
-    if (_isMockUser(userId)) return;
+    if (isMockUser(userId)) {
+      _itemsForMockUser(userId)[mealId]?.removeWhere((i) => i.id == itemId);
+      _notifyMockChange(userId);
+      return;
+    }
 
     try {
       await _requirePlannedMeal(userId, mealId);
-      await _db.from(itemsTable).delete().eq('id', itemId);
+      await _db
+          .from(itemsTable)
+          .delete()
+          .eq('id', itemId)
+          .eq('meal_id', rowMealId(userId, mealId));
     } on MealPlanException {
       rethrow;
-    } catch (_) {
-      return;
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không xóa được món khỏi kế hoạch: ${e.message}');
     }
   }
 
-  /// Moves a PLANNED meal and its items to a new `(newDate, newSlot)` (MOD-04-05).
+  /// Moves a PLANNED meal and its items atomically to `(newDate, newSlot)` (`MOD-04-05`).
   Future<Meal> rescheduleMeal({
     required String userId,
     required String mealId,
@@ -455,112 +544,160 @@ class MealRepository {
       return current;
     }
 
-    if (_isMockUser(userId)) {
-      final sIdx = _memoryMeals.indexWhere((m) => m.id == mealId);
+    if (isMockUser(userId)) {
+      final meals = _mealsForMockUser(userId);
+      final sIdx = meals.indexWhere((m) => m.id == mealId);
       if (sIdx == -1) throw const MealNotFoundException();
-      final movedMeal = _memoryMeals[sIdx]
-          .copyWith(id: targetId, mealDate: normalizedDate, slot: newSlot);
-      _memoryMeals[sIdx] = movedMeal;
-      final items = _memoryMealItems.remove(mealId) ?? [];
-      _memoryMealItems[targetId] =
+      final source = meals[sIdx];
+      if (source.isCompleted) throw const MealAlreadyCompletedException();
+      if (source.isCancelled) {
+        throw const MealPlanException('Bữa ăn đã bị hủy, không thể dời lịch.');
+      }
+      final tIdx = meals.indexWhere((m) => m.id == targetId);
+      if (tIdx != -1 && !meals[tIdx].isCancelled) {
+        throw const MealSlotConflictException();
+      }
+      if (tIdx != -1) meals.removeAt(tIdx);
+
+      final movedMeal =
+          source.copyWith(id: targetId, mealDate: normalizedDate, slot: newSlot);
+      final currentSIdx = meals.indexWhere((m) => m.id == mealId);
+      meals[currentSIdx] = movedMeal;
+
+      final itemMap = _itemsForMockUser(userId);
+      final items = itemMap.remove(mealId) ?? [];
+      itemMap[targetId] =
           items.map((i) => i.copyWith(mealId: targetId)).toList();
+      _notifyMockChange(userId);
       return movedMeal;
     }
 
-    final sourceMeal = await _requirePlannedMeal(userId, mealId);
-    final targetMeal = await _fetchMeal(userId, targetId);
-    if (targetMeal != null && !targetMeal.isCancelled) {
-      throw const MealSlotConflictException();
+    try {
+      final raw = await _db.rpc(rescheduleRpc, params: {
+        'p_user_id': userId,
+        'p_old_meal_id': rowMealId(userId, mealId),
+        'p_new_meal_id': rowMealId(userId, targetId),
+        'p_new_date': Meal.formatLocalDate(normalizedDate),
+        'p_new_slot': newSlot.value,
+      });
+      if (raw is Map<String, dynamic>) {
+        return mealFromRow(raw);
+      }
+      final fetched = await _fetchMeal(userId, targetId);
+      if (fetched == null) throw const MealNotFoundException();
+      return fetched;
+    } on PostgrestException catch (e) {
+      if (e.message.contains('MEAL_NOT_FOUND')) {
+        throw const MealNotFoundException();
+      }
+      if (e.message.contains('MEAL_ALREADY_COMPLETED')) {
+        throw const MealAlreadyCompletedException();
+      }
+      if (e.message.contains('MEAL_CANCELLED')) {
+        throw const MealPlanException('Bữa ăn đã bị hủy, không thể thao tác.');
+      }
+      if (e.message.contains('MEAL_SLOT_CONFLICT')) {
+        throw const MealSlotConflictException();
+      }
+      if (e.code == 'PGRST202' || e.code == '42883') {
+        throw const MealPlanException(
+          'Chưa cài hàm reschedule_meal_atomic trên Supabase. '
+          'Hãy chạy lại supabase/mod04_meal_plan.sql.',
+        );
+      }
+      throw MealPlanException('Lỗi khi dời bữa ăn: ${e.message}');
     }
-
-    final movedMeal = sourceMeal.copyWith(
-        id: targetId, mealDate: normalizedDate, slot: newSlot);
-
-    // 1. Create/overwrite target meal row.
-    await _db.from(mealsTable).upsert(mealToRow(movedMeal));
-    // 2. Remove old items of a cancelled target (if any), then re-point items.
-    await _db
-        .from(itemsTable)
-        .delete()
-        .eq('meal_id', rowMealId(userId, targetId));
-    await _db
-        .from(itemsTable)
-        .update({'meal_id': rowMealId(userId, targetId)}).eq(
-            'meal_id', rowMealId(userId, mealId));
-    // 3. Delete source meal row.
-    await _db.from(mealsTable).delete().eq('id', rowMealId(userId, mealId));
-
-    return movedMeal;
   }
 
-  /// Marks a PLANNED meal as CANCELLED (MOD-04-05). Does not affect stock.
+  /// Marks a PLANNED meal as CANCELLED (`MOD-04-05`). Does not affect stock.
   Future<void> cancelMeal({
     required String userId,
     required String mealId,
   }) async {
-    final idx = _memoryMeals.indexWhere((m) => m.id == mealId);
-    if (idx != -1 && _memoryMeals[idx].isPlanned) {
-      _memoryMeals[idx] =
-          _memoryMeals[idx].copyWith(status: MealStatus.cancelled);
+    if (isMockUser(userId)) {
+      final meals = _mealsForMockUser(userId);
+      final idx = meals.indexWhere((m) => m.id == mealId);
+      if (idx == -1) throw const MealNotFoundException();
+      if (meals[idx].isCompleted) throw const MealAlreadyCompletedException();
+      meals[idx] =
+          meals[idx].copyWith(status: MealStatus.cancelled, clearReminderAt: true);
+      _notifyMockChange(userId);
+      return;
     }
 
-    if (_isMockUser(userId)) return;
-
-    await _requirePlannedMeal(userId, mealId);
-    await _db.from(mealsTable).update({
-      'trang_thai': MealStatus.cancelled.value,
-      'gio_nhac': null,
-    }).eq('id', rowMealId(userId, mealId));
+    try {
+      await _requirePlannedMeal(userId, mealId);
+      await _db.from(mealsTable).update({
+        'trang_thai': MealStatus.cancelled.value,
+        'gio_nhac': null,
+      }).eq('id', rowMealId(userId, mealId)).eq('user_id', userId);
+    } on MealPlanException {
+      rethrow;
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không hủy được bữa ăn: ${e.message}');
+    }
   }
 
-  /// Marks a meal as completed (used for guest/offline mode).
-  ///
-  /// For real users, completion + FEFO deduction happens atomically inside the
-  /// PostgreSQL function `complete_meal_fefo` (see [StockDeductionService]).
+  /// Marks a meal as completed (used in Local/Mock mode; real users use `complete_meal_fefo`).
   Future<Meal> markMealCompleted({
     required String userId,
     required String mealId,
     required DateTime completedAt,
   }) async {
-    final idx = _memoryMeals.indexWhere((m) => m.id == mealId);
-    if (idx != -1) {
-      _memoryMeals[idx] = _memoryMeals[idx].copyWith(
+    if (isMockUser(userId)) {
+      final meals = _mealsForMockUser(userId);
+      final idx = meals.indexWhere((m) => m.id == mealId);
+      if (idx == -1) throw const MealNotFoundException();
+      meals[idx] = meals[idx].copyWith(
         status: MealStatus.completed,
         completedAt: completedAt,
+        clearReminderAt: true,
       );
-      if (_isMockUser(userId)) return _memoryMeals[idx];
+      _notifyMockChange(userId);
+      return meals[idx];
     }
 
-    await _db.from(mealsTable).update({
-      'trang_thai': MealStatus.completed.value,
-      'hoan_thanh_luc': completedAt.toUtc().toIso8601String(),
-    }).eq('id', rowMealId(userId, mealId));
-    final updated = await _fetchMeal(userId, mealId);
-    if (updated == null) throw const MealNotFoundException();
-    return updated;
+    try {
+      await _db.from(mealsTable).update({
+        'trang_thai': MealStatus.completed.value,
+        'hoan_thanh_luc': completedAt.toUtc().toIso8601String(),
+        'gio_nhac': null,
+      }).eq('id', rowMealId(userId, mealId)).eq('user_id', userId);
+      final updated = await _fetchMeal(userId, mealId);
+      if (updated == null) throw const MealNotFoundException();
+      return updated;
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không cập nhật được trạng thái bữa ăn: ${e.message}');
+    }
   }
 
-  /// Sets or clears `gio_nhac` on a PLANNED meal (MOD-04-06).
+  /// Sets or clears `gio_nhac` on a PLANNED meal (`MOD-04-06`).
   Future<void> updateMealReminder({
     required String userId,
     required String mealId,
     DateTime? reminderAt,
   }) async {
-    final idx = _memoryMeals.indexWhere((m) => m.id == mealId);
-    if (idx != -1) {
-      _memoryMeals[idx] = reminderAt == null
-          ? _memoryMeals[idx].copyWith(clearReminderAt: true)
-          : _memoryMeals[idx].copyWith(reminderAt: reminderAt);
+    if (isMockUser(userId)) {
+      final meals = _mealsForMockUser(userId);
+      final idx = meals.indexWhere((m) => m.id == mealId);
+      if (idx == -1) throw const MealNotFoundException();
+      if (meals[idx].isCompleted) throw const MealAlreadyCompletedException();
+      meals[idx] = reminderAt == null
+          ? meals[idx].copyWith(clearReminderAt: true)
+          : meals[idx].copyWith(reminderAt: reminderAt);
+      _notifyMockChange(userId);
+      return;
     }
 
-    if (_isMockUser(userId)) return;
-
     try {
+      await _requirePlannedMeal(userId, mealId);
       await _db.from(mealsTable).update({
         'gio_nhac': reminderAt?.toUtc().toIso8601String(),
-      }).eq('id', rowMealId(userId, mealId));
-    } catch (_) {
-      return;
+      }).eq('id', rowMealId(userId, mealId)).eq('user_id', userId);
+    } on MealPlanException {
+      rethrow;
+    } on PostgrestException catch (e) {
+      throw MealPlanException('Không cập nhật được giờ nhắc: ${e.message}');
     }
   }
 }

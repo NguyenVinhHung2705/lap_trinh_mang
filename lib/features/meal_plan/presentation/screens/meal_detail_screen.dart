@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../pantry/data/pantry_mock_data.dart';
+import '../../../recipe/data/recipe_mock_data.dart';
 import '../../data/meal_repository.dart';
 import '../../data/models/consumption_request.dart';
 import '../../data/models/meal.dart';
@@ -142,7 +144,13 @@ class _MealDetailScreenState extends ConsumerState<MealDetailScreen> {
             mealId: meal.id,
             newDate: target.date,
             newSlot: target.slot,
-            onReminderRescheduled: widget.onReminderRescheduled,
+            onReminderRescheduled: widget.onReminderRescheduled ??
+                (updatedMeal) => ref
+                    .read(reminderServiceProvider)
+                    .rescheduleFromPrevious(
+                      oldMealId: meal.id,
+                      updatedMeal: updatedMeal,
+                    ),
           );
       if (!mounted) return;
       setState(() {
@@ -205,7 +213,10 @@ class _MealDetailScreenState extends ConsumerState<MealDetailScreen> {
       await ref.read(mealServiceProvider).cancelMeal(
             userId: meal.userId,
             mealId: meal.id,
-            onCancelReminders: widget.onCancelReminders,
+            onCancelReminders: widget.onCancelReminders ??
+                (mealId) => ref
+                    .read(reminderServiceProvider)
+                    .cancelMealReminder(userId: meal.userId, mealId: mealId),
           );
       if (!mounted) return;
       if (Navigator.of(context).canPop()) {
@@ -766,10 +777,23 @@ class _MealDetailBody extends ConsumerWidget {
   }
 
   static String _defaultTitle(MealItem item) {
-    if (item.isRecipe) {
-      return 'Món theo công thức (${item.recipeId})';
+    final stored = item.displayName?.trim();
+    if (stored != null &&
+        stored.isNotEmpty &&
+        stored != item.recipeId &&
+        stored != item.foodId) {
+      return stored;
     }
-    return 'Thực phẩm ăn liền (${item.foodId})';
+    if (item.isRecipe) {
+      for (final r in RecipeMockData.initialRecipes) {
+        if (r.id == item.recipeId) return r.name;
+      }
+      return stored?.isNotEmpty == true ? stored! : 'Món theo công thức';
+    }
+    for (final f in PantryMockData.initialFoods) {
+      if (f.id == item.foodId) return f.name;
+    }
+    return stored?.isNotEmpty == true ? stored! : 'Thực phẩm ăn liền';
   }
 }
 
@@ -859,9 +883,10 @@ class _MealItemCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final unitLabel = item.unitSymbol ?? _formatUnitId(item.unitId ?? '');
     final quantityText = item.isRecipe
         ? '${_formatNumber(item.quantity)} khẩu phần'
-        : '${_formatNumber(item.quantity)} (${item.unitId})';
+        : '${_formatNumber(item.quantity)} $unitLabel';
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -917,6 +942,21 @@ class _MealItemCard extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  static String _formatUnitId(String raw) {
+    return switch (raw.trim().toLowerCase()) {
+      'unit_g' => 'g',
+      'unit_kg' => 'kg',
+      'unit_mg' => 'mg',
+      'unit_ml' => 'ml',
+      'unit_l' => 'l',
+      'unit_qua' => 'quả',
+      'unit_goi' => 'gói',
+      'unit_hop' => 'hộp',
+      'unit_chail' || 'unit_chai' => 'chai',
+      _ => raw.trim(),
+    };
   }
 
   static String _formatNumber(double value) {

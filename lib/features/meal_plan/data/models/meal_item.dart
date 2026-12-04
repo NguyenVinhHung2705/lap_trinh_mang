@@ -16,6 +16,8 @@ class MealItem {
     this.foodId,
     this.unitId,
     required this.quantity,
+    this.displayName,
+    this.unitSymbol,
   }) {
     if (id.trim().isEmpty) {
       throw ArgumentError.value(id, 'id', 'MealItem id must not be empty');
@@ -56,6 +58,7 @@ class MealItem {
     required String mealId,
     required String recipeId,
     required double servings,
+    String? displayName,
   }) {
     return MealItem(
       id: id,
@@ -64,6 +67,7 @@ class MealItem {
       foodId: null,
       unitId: null,
       quantity: servings,
+      displayName: displayName,
     );
   }
 
@@ -74,6 +78,8 @@ class MealItem {
     required String foodId,
     required String unitId,
     required double quantity,
+    String? displayName,
+    String? unitSymbol,
   }) {
     return MealItem(
       id: id,
@@ -82,10 +88,12 @@ class MealItem {
       foodId: foodId,
       unitId: unitId,
       quantity: quantity,
+      displayName: displayName,
+      unitSymbol: unitSymbol,
     );
   }
 
-  /// Firestore document ID (`ma_mon_an`).
+  /// Record ID (`ma_mon_an`).
   final String id;
 
   /// Parent meal ID (`ma_bua_an`).
@@ -103,13 +111,19 @@ class MealItem {
   /// Servings (for recipe) or quantity in [unitId] (for standalone food) (`so_luong`, > 0).
   final double quantity;
 
+  /// Human-readable dish/food title (`ten` in `meal_items`) for UI display (`MPL-WF-007`).
+  final String? displayName;
+
+  /// Human-readable unit symbol (e.g. `g`, `ml`, `quả`) for standalone food display.
+  final String? unitSymbol;
+
   MealItemSourceType get sourceType =>
       recipeId != null ? MealItemSourceType.recipe : MealItemSourceType.standaloneFood;
 
   bool get isRecipe => sourceType == MealItemSourceType.recipe;
   bool get isStandaloneFood => sourceType == MealItemSourceType.standaloneFood;
 
-  /// Serializes to a Firestore-compatible map using the project's canonical field names.
+  /// Serializes to a map using canonical field names.
   Map<String, Object?> toMap() {
     return {
       'ma_bua_an': mealId,
@@ -117,6 +131,8 @@ class MealItem {
       'ma_thuc_pham': foodId,
       'ma_don_vi': unitId,
       'so_luong': quantity,
+      if (displayName != null) 'ten': displayName,
+      if (unitSymbol != null) 'ky_hieu_don_vi': unitSymbol,
     };
   }
 
@@ -136,6 +152,8 @@ class MealItem {
       foodId: map['ma_thuc_pham'] as String?,
       unitId: map['ma_don_vi'] as String?,
       quantity: rawQuantity.toDouble(),
+      displayName: (map['ten'] ?? map['ten_hien_thi']) as String?,
+      unitSymbol: map['ky_hieu_don_vi'] as String?,
     );
   }
 
@@ -145,6 +163,8 @@ class MealItem {
     String? mealId,
     double? quantity,
     String? unitId,
+    String? displayName,
+    String? unitSymbol,
   }) {
     return MealItem(
       id: id ?? this.id,
@@ -153,6 +173,8 @@ class MealItem {
       foodId: foodId,
       unitId: isStandaloneFood ? (unitId ?? this.unitId) : null,
       quantity: quantity ?? this.quantity,
+      displayName: displayName ?? this.displayName,
+      unitSymbol: isStandaloneFood ? (unitSymbol ?? this.unitSymbol) : null,
     );
   }
 
@@ -169,14 +191,6 @@ class MealItem {
   }
 
   @override
-  int get hashCode => Object.hash(id, mealId, recipeId, foodId, unitId, quantity);
-
-  @override
-  String toString() {
-    if (isRecipe) {
-      return 'MealItem.recipe(id: $id, mealId: $mealId, recipeId: $recipeId, servings: $quantity)';
-    }
-    return 'MealItem.standaloneFood(id: $id, mealId: $mealId, foodId: $foodId, unitId: $unitId, quantity: $quantity)';
-  }
+  int get hashCode =>
+      Object.hash(id, mealId, recipeId, foodId, unitId, quantity);
 }
-

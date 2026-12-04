@@ -1,4 +1,4 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../shared/network/server_client.dart';
 
 /// Projection of food metadata owned by MOD-01 (`thuc_pham`).
 class PantryFoodInfo {
@@ -155,7 +155,7 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
 
   final SupabaseClient? _customSupabase;
   SupabaseClient get _supabase =>
-      _customSupabase ?? Supabase.instance.client;
+      _customSupabase ?? ServerClient.instance;
 
   @override
   Future<List<StorageLocationInfo>> getStorageLocations(String userId) async {
