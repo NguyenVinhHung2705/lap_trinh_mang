@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: smart_food_life_pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: smart_food_life
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASS:-123456}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./server/sql/init_full_postgres.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+
+volumes:
+  pg_data:

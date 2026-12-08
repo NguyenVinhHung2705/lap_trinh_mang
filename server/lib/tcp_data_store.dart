@@ -27,9 +27,16 @@ class TcpStoreException implements Exception {
   String toString() => 'TcpStoreException(code: $code, message: $message)';
 }
 
+/// Giao diện chung cho tầng lưu trữ phía Dart TCP Server (PostgreSQL TCP hoặc JSON Offline).
+abstract class ServerDataStore {
+  String get description;
+  Future<dynamic> execute(Map<String, dynamic> payload);
+  Future<void> close();
+}
+
 /// Kho dữ liệu Standalone lưu trực tiếp trên máy Server (`server/data/database.json`).
 /// Không gọi HTTP, HTTPS, WebSocket hay bất kỳ REST API bên ngoài nào.
-class TcpDataStore {
+class TcpDataStore implements ServerDataStore {
   final String storagePath;
   final Random _rng = Random();
   final Map<String, List<Map<String, dynamic>>> _tables =
@@ -38,6 +45,12 @@ class TcpDataStore {
   TcpDataStore({this.storagePath = 'server/data/database.json'}) {
     _loadOrSeed();
   }
+
+  @override
+  String get description => 'JSON Standalone ($storagePath)';
+
+  @override
+  Future<void> close() async {}
 
   static const List<String> _knownTables = <String>[
     'accounts',
@@ -631,7 +644,8 @@ class TcpDataStore {
   }
 
   /// Thực thi 1 lệnh từ Client trên dữ liệu Standalone của Server.
-  dynamic execute(Map<String, dynamic> payload) {
+  @override
+  Future<dynamic> execute(Map<String, dynamic> payload) async {
     final op = (payload['op'] ?? 'SELECT').toString().toUpperCase();
 
     switch (op) {

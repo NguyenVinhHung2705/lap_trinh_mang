@@ -1,28 +1,44 @@
-# Smart Food Life — Dart TCP Socket Server (Standalone)
+# Smart Food Life — Dart TCP Socket Server & PostgreSQL
 
-Server TCP Socket viết thuần bằng **`dart:io` (`ServerSocket` & `Socket`)**, tuyệt đối **không sử dụng HTTP, HTTPS, WebSocket hay REST API**.
+Server TCP Socket viết thuần bằng **`dart:io` (`ServerSocket` & `Socket`)**, kết nối trực tiếp tới **PostgreSQL** qua **TCP Wire Protocol (port `5432`)** — tuyệt đối **0% HTTP, 0% HTTPS, 0% WebSocket, 0% REST API**.
 
-## 1. Khởi động Server
+---
 
-```powershell
-C:\flutter\bin\dart.bat run server/bin/server.dart
-```
+## Hướng dẫn cài đặt & chạy cho thành viên nhóm
 
-Server mặc định lắng nghe trên **TCP Port `9000`** (`0.0.0.0:9000`), tự động hiển thị:
-- Địa chỉ IP LAN thực tế của máy Server (`192.168.x.x`) để kết nối điện thoại thật cùng Wi-Fi
-- Địa chỉ loopback cho Android Studio Emulator (`10.0.2.2:9000`) và Desktop (`127.0.0.1:9000`)
-- Nhật ký tiếp nhận Client (`[SERVER] Tiep nhan ket noi Socket Client #N tu <IP>:<Port>`), gói tin chuỗi nhận (`CMD|...`), xử lý và gói tin chuỗi trả về (`RES|...` / `EVT|...`).
+### Bước 1: Khởi tạo PostgreSQL tại máy cá nhân (chọn 1 trong 2 cách)
 
-## 2. Giao thức gói tin chuỗi (Line-Framed UTF-8 over TCP Socket)
+- **Cách A — Dùng Docker Desktop (nhanh nhất, tự tạo bảng & dữ liệu mẫu):**
+  ```powershell
+  docker compose up -d
+  ```
+  Docker sẽ tự bật PostgreSQL 16 ở cổng `5432` (database `smart_food_life`, user `postgres`, pass `123456`) và tự nạp sẵn toàn bộ bảng + hàm FEFO + dữ liệu mẫu từ [init_full_postgres.sql](sql/init_full_postgres.sql).
 
-Mỗi gói tin truyền qua TCP Socket kết thúc bằng ký tự xuống dòng `\n`:
+- **Cách B — Dùng PostgreSQL cài sẵn + pgAdmin 4:**
+  1. Tạo database tên `smart_food_life` trong pgAdmin 4.
+  2. Mở Query Tool và chạy file `server/sql/init_full_postgres.sql`.
+  3. Nếu mật khẩu `postgres` của bạn khác `123456`, copy `server/.env.example` thành `server/.env` và sửa `DB_PASS=...`.
 
-- `WELCOME|server|CONNECTED|{"clientId":1,"serverIp":"...","serverPort":9000,...}`
-- `CMD|<requestId>|<COMMAND>|<json_payload>`
-- `RES|<requestId>|OK|<json_data>` hoặc `RES|<requestId>|ERR|<json_error>`
-- `SUB|<requestId>|SUBSCRIBE_TABLE|{"table":"<ten_bang>"}`
-- `EVT|broadcast|TABLE_CHANGED|{"table":"<ten_bang>","reason":"..."}`
+---
 
-## 3. Lưu trữ dữ liệu Standalone
+### Bước 2: Khởi động Dart TCP Socket Server
 
-Dữ liệu của cả 5 phân hệ (tài khoản mẫu, đơn vị, thực phẩm, kho lô, biến động kho, mua sắm, công thức, kế hoạch bữa ăn) được lưu trực tiếp trên máy Server tại `server/data/database.json` kèm xử lý giao dịch nguyên tử (`complete_meal_fefo`, `reschedule_meal_atomic`, `sync_shopping_to_pantry`).
+- **Cách 1 — Chạy bằng giao diện Server Manager (có nút Bật/Tắt & Xuất Log):**
+  Bấm đúp `server/Start_Server_Manager.bat` (hoặc chọn mode `PostgreSQL` / `JSON Offline`).
+- **Cách 2 — Chạy trực tiếp bằng Terminal:**
+  ```powershell
+  cd server
+  C:\flutter\bin\dart.bat pub get
+  cd ..
+  C:\flutter\bin\dart.bat run server/bin/server.dart
+  ```
+
+---
+
+### Bước 3: Chạy Flutter Client trên Android Studio
+
+Bấm **Run** trên Android Emulator (app tự động nối TCP Socket tới `10.0.2.2:9000`).
+Tài khoản demo có sẵn trong PostgreSQL:
+- `khoi@gmail.com` / `123456`
+- `honguyenkhoi2710@gmail.com` / `toilahnk2710`
+- `tester@gmail.com` / `123456`
