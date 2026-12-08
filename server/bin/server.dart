@@ -34,6 +34,43 @@ class _ConnectedTcpClient {
 class SmartFoodTcpServer {
   final ServerDataStore store;
   final int port;
+  final bool managed;
+  ServerSocket? _listener;
+  bool _stopping = false;
+  final Set<Future<void>> _pending = {};
+  final Completer<void> _closed = Completer<void>();
+
+  void _event(String type) {
+    if (managed) {
+      stdout.writeln('@manager ${jsonEncode({'type': type, 'clients': _clients.length, 'commands': _totalCommands, 'pending': _pending.length})}');
+    }
+  }
+
+  Future<void> shutdown() async {
+    if (_stopping) return;
+    _stopping = true;
+    _event('stopping');
+    await _listener?.close();
+    await Future.wait(_pending.toList());
+    for (final client in _clients.values.toList()) {
+      client.socket.destroy();
+    }
+    _clients.clear();
+    await store.close();
+    _event('stopped');
+    if (!_closed.isCompleted) _closed.complete();
+  }
+
+  void _dispatch(_ConnectedTcpClient client, String line) {
+    if (_stopping) return;
+    late Future<void> task;
+    task = _onPacketReceived(client, line).whenComplete(() {
+      _pending.remove(task);
+      _event('stats');
+    });
+    _pending.add(task);
+    unawaited(task);
+  }
   final List<String> _logHistory = <String>[];
   final Map<int, _ConnectedTcpClient> _clients = <int, _ConnectedTcpClient>{};
 
@@ -44,6 +81,7 @@ class SmartFoodTcpServer {
   SmartFoodTcpServer({
     required this.store,
     required this.port,
+    this.managed = false,
   });
 
   void _log(String line) {
@@ -85,6 +123,11 @@ class SmartFoodTcpServer {
 
   Future<void> start() async {
     final serverSocket = await ServerSocket.bind(InternetAddress.anyIPv4, port);
+    _listener = serverSocket;
+    if (_stopping) {
+      await serverSocket.close();
+      return;
+    }
     final localIps = await _discoverLocalIpv4();
 
     _log('==================================================================');
@@ -96,6 +139,7 @@ class SmartFoodTcpServer {
     _log('[SERVER] Co so du lieu        : ${store.description}');
     _log('==================================================================');
 
+    _event('ready');
     await for (final socket in serverSocket) {
       unawaited(_handleClientConnection(socket, localIps.first));
     }
@@ -115,6 +159,7 @@ class SmartFoodTcpServer {
       remotePort: remotePort,
     );
     _clients[clientId] = client;
+    _event('stats');
     // Chan loi Write failed tren socket.done lam sap Server khi Client ngat ket noi dot ngot.
     unawaited(socket.done.catchError((Object _) {}));
 
@@ -135,15 +180,19 @@ class SmartFoodTcpServer {
         .bind(socket)
         .transform(const LineSplitter())
         .listen(
-          (line) => unawaited(_onPacketReceived(client, line)),
+          (line) => _dispatch(client, line),
           onDone: () {
+            socket.destroy();
             _clients.remove(clientId);
+            _event('stats');
             _log(
               '[SERVER] Client #$clientId (${client.endpoint}) dong ket noi Socket | Con lai: ${_clients.length}',
             );
           },
           onError: (Object err) {
+            socket.destroy();
             _clients.remove(clientId);
+            _event('stats');
             _log(
               '[SERVER] Client #$clientId (${client.endpoint}) loi Socket: $err',
             );
@@ -162,7 +211,7 @@ class SmartFoodTcpServer {
     final firstPipe = trimmed.indexOf('|');
     if (firstPipe <= 0) {
       _log(
-        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Goi tin khong hop le: $trimmed',
+        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Goi tin khong hop le',
       );
       return;
     }
@@ -171,7 +220,7 @@ class SmartFoodTcpServer {
         secondPipe > 0 ? trimmed.indexOf('|', secondPipe + 1) : -1;
     if (secondPipe < 0 || thirdPipe < 0) {
       _log(
-        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Sai cu phap khung goi tin: $trimmed',
+        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Sai cu phap khung goi tin',
       );
       return;
     }
@@ -250,8 +299,7 @@ class SmartFoodTcpServer {
     final target =
         payload['rpc']?.toString() ?? payload['table']?.toString() ?? '-';
 
-    final previewRaw =
-        rawPacket.length > 140 ? '${rawPacket.substring(0, 140)}...' : rawPacket;
+    final previewRaw = '$command op=$op target=$target';
     _log(
       '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] GOI TIN NHAN (#$_totalCommands): $previewRaw',
     );
@@ -423,6 +471,20 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  final server = SmartFoodTcpServer(store: store, port: port);
-  await server.start();
+  final managed = args.contains('--managed');
+  final server = SmartFoodTcpServer(store: store, port: port, managed: managed);
+  StreamSubscription<String>? control;
+  try {
+    final serving = server.start();
+    if (managed) {
+      control = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+        if (line.trim() == 'shutdown') unawaited(server.shutdown());
+      });
+    }
+    await serving;
+    if (server._stopping) await server._closed.future;
+  } finally {
+    await control?.cancel();
+    await store.close();
+  }
 }

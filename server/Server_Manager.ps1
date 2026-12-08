@@ -29,6 +29,7 @@ public class DartServerRunner
     private Process _proc;
     private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
 
+    public int ExitCode { get { return _proc != null && _proc.HasExited ? _proc.ExitCode : -1; } }
     public bool IsRunning
     {
         get { return _proc != null && !_proc.HasExited; }
@@ -51,10 +52,11 @@ public class DartServerRunner
         var psi = new ProcessStartInfo
         {
             FileName = exePath,
-            Arguments = "run \"" + scriptPath + "\" " + port.ToString(),
+            Arguments = "run \"" + scriptPath + "\" " + port.ToString() + " --managed",
             WorkingDirectory = workingDir,
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -71,9 +73,9 @@ public class DartServerRunner
         psi.EnvironmentVariables["DB_FALLBACK_JSON"] = fallbackJson ? "true" : "false";
 
         _proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _proc.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) _queue.Enqueue(e.Data); };
-        _proc.ErrorDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) _queue.Enqueue("[STDERR] " + e.Data); };
-        _proc.Exited += (s, e) => _queue.Enqueue("[MANAGER] Tien trinh Dart Server da dung (ExitCode=" + _proc.ExitCode + ").");
+        _proc.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) { _queue.Enqueue(e.Data); while (_queue.Count > 3000) { string old; _queue.TryDequeue(out old); } } };
+        _proc.ErrorDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) { _queue.Enqueue("[STDERR] " + e.Data); while (_queue.Count > 3000) { string old; _queue.TryDequeue(out old); } } };
+
 
         _proc.Start();
         _proc.BeginOutputReadLine();
@@ -91,6 +93,7 @@ public class DartServerRunner
         return list.ToArray();
     }
 
+    public void RequestStop() { if (IsRunning) { _proc.StandardInput.WriteLine("shutdown"); _proc.StandardInput.Flush(); _proc.StandardInput.Close(); } }
     public void Stop()
     {
         try
@@ -162,475 +165,299 @@ $LogsDir = Join-Path $PSScriptRoot "logs"
 $DartExe = Resolve-DartExecutable
 
 $Runner = New-Object DartServerRunner
-$AllLogs = New-Object System.Collections.Generic.List[string]
-$script:ConnectedClients = 0
-$script:TotalPackets = 0
-
-$BgDark    = [System.Drawing.Color]::FromArgb(15, 23, 42)
-$BgPanel   = [System.Drawing.Color]::FromArgb(30, 41, 59)
-$BgConsole = [System.Drawing.Color]::FromArgb(2, 6, 23)
-$Emerald   = [System.Drawing.Color]::FromArgb(22, 163, 106)
-$Danger    = [System.Drawing.Color]::FromArgb(220, 38, 38)
-$SlateText = [System.Drawing.Color]::FromArgb(226, 232, 240)
-$MutedText = [System.Drawing.Color]::FromArgb(148, 163, 184)
-
-[System.Windows.Forms.Application]::EnableVisualStyles()
-
-$form = New-Object System.Windows.Forms.Form
-$form.Text = "Smart Food Life - TCP Socket Server Manager"
-$form.Size = New-Object System.Drawing.Size(1020, 720)
-$form.MinimumSize = New-Object System.Drawing.Size(880, 580)
-$form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-$form.BackColor = $BgDark
-$form.ForeColor = $SlateText
-$form.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
-
-# Top Panel (TCP Controls + PostgreSQL Config)
-$topPanel = New-Object System.Windows.Forms.Panel
-$topPanel.Dock = [System.Windows.Forms.DockStyle]::Top
-$topPanel.Height = 148
-$topPanel.BackColor = $BgPanel
-$form.Controls.Add($topPanel)
-
-$lblTitle = New-Object System.Windows.Forms.Label
-$lblTitle.Text = "Smart Food Life  •  TCP Socket Server Manager (PostgreSQL + Dart Socket)"
-$lblTitle.Font = New-Object System.Drawing.Font("Segoe UI", 12.5, [System.Drawing.FontStyle]::Bold)
-$lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(52, 211, 153)
-$lblTitle.Location = New-Object System.Drawing.Point(16, 10)
-$lblTitle.AutoSize = $true
-$topPanel.Controls.Add($lblTitle)
-
-$lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Text = "  ● ĐÃ TẮT (STOPPED)  "
-$lblStatus.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
-$lblStatus.BackColor = [System.Drawing.Color]::FromArgb(120, 53, 15)
-$lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(252, 211, 77)
-$lblStatus.Location = New-Object System.Drawing.Point(820, 12)
-$lblStatus.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-$lblStatus.AutoSize = $true
-$lblStatus.Padding = New-Object System.Windows.Forms.Padding(6, 4, 6, 4)
-$topPanel.Controls.Add($lblStatus)
-
-# Row 2: Socket Port + Start/Stop + Open SQL
-$lblPort = New-Object System.Windows.Forms.Label
-$lblPort.Text = "TCP Port:"
-$lblPort.ForeColor = $MutedText
-$lblPort.Location = New-Object System.Drawing.Point(16, 46)
-$lblPort.AutoSize = $true
-$topPanel.Controls.Add($lblPort)
-
-$txtPort = New-Object System.Windows.Forms.TextBox
-$txtPort.Text = "9000"
-$txtPort.Location = New-Object System.Drawing.Point(80, 43)
-$txtPort.Size = New-Object System.Drawing.Size(60, 25)
-$txtPort.BackColor = $BgDark
-$txtPort.ForeColor = [System.Drawing.Color]::White
-$txtPort.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$topPanel.Controls.Add($txtPort)
-
-$btnStart = New-Object System.Windows.Forms.Button
-$btnStart.Text = "▶ Bật Server"
-$btnStart.Location = New-Object System.Drawing.Point(150, 41)
-$btnStart.Size = New-Object System.Drawing.Size(118, 29)
-$btnStart.BackColor = $Emerald
-$btnStart.ForeColor = [System.Drawing.Color]::White
-$btnStart.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnStart.FlatAppearance.BorderSize = 0
-$btnStart.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
-$topPanel.Controls.Add($btnStart)
-
-$btnStop = New-Object System.Windows.Forms.Button
-$btnStop.Text = "■ Tắt Server"
-$btnStop.Location = New-Object System.Drawing.Point(276, 41)
-$btnStop.Size = New-Object System.Drawing.Size(114, 29)
-$btnStop.BackColor = $Danger
-$btnStop.ForeColor = [System.Drawing.Color]::White
-$btnStop.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnStop.FlatAppearance.BorderSize = 0
-$btnStop.Enabled = $false
-$btnStop.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
-$topPanel.Controls.Add($btnStop)
-
-$btnSql = New-Object System.Windows.Forms.Button
-$btnSql.Text = "Mở file SQL"
-$btnSql.Location = New-Object System.Drawing.Point(870, 41)
-$btnSql.Size = New-Object System.Drawing.Size(120, 29)
-$btnSql.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-$btnSql.BackColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
-$btnSql.ForeColor = $SlateText
-$btnSql.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnSql.FlatAppearance.BorderSize = 0
-$topPanel.Controls.Add($btnSql)
-
-# Row 3: PostgreSQL Config Bar
-$lblDbMode = New-Object System.Windows.Forms.Label
-$lblDbMode.Text = "CSDL:"
-$lblDbMode.ForeColor = $MutedText
-$lblDbMode.Location = New-Object System.Drawing.Point(16, 84)
-$lblDbMode.AutoSize = $true
-$topPanel.Controls.Add($lblDbMode)
-
-$cmbDbMode = New-Object System.Windows.Forms.ComboBox
-$cmbDbMode.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-$cmbDbMode.Location = New-Object System.Drawing.Point(58, 80)
-$cmbDbMode.Size = New-Object System.Drawing.Size(165, 25)
-$cmbDbMode.BackColor = $BgDark
-$cmbDbMode.ForeColor = [System.Drawing.Color]::White
-[void]$cmbDbMode.Items.AddRange(@("PostgreSQL (TCP 5432)", "JSON Offline (Dự phòng)"))
-$cmbDbMode.SelectedIndex = 0
-$topPanel.Controls.Add($cmbDbMode)
-
-$lblPgHost = New-Object System.Windows.Forms.Label
-$lblPgHost.Text = "PG Host:"
-$lblPgHost.ForeColor = $MutedText
-$lblPgHost.Location = New-Object System.Drawing.Point(234, 84)
-$lblPgHost.AutoSize = $true
-$topPanel.Controls.Add($lblPgHost)
-
-$txtPgHost = New-Object System.Windows.Forms.TextBox
-$txtPgHost.Text = "127.0.0.1"
-$txtPgHost.Location = New-Object System.Drawing.Point(292, 81)
-$txtPgHost.Size = New-Object System.Drawing.Size(105, 25)
-$txtPgHost.BackColor = $BgDark
-$txtPgHost.ForeColor = [System.Drawing.Color]::White
-$txtPgHost.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$topPanel.Controls.Add($txtPgHost)
-
-$lblPgPort = New-Object System.Windows.Forms.Label
-$lblPgPort.Text = "Port:"
-$lblPgPort.ForeColor = $MutedText
-$lblPgPort.Location = New-Object System.Drawing.Point(406, 84)
-$lblPgPort.AutoSize = $true
-$topPanel.Controls.Add($lblPgPort)
-
-$txtPgPort = New-Object System.Windows.Forms.TextBox
-$txtPgPort.Text = "5432"
-$txtPgPort.Location = New-Object System.Drawing.Point(442, 81)
-$txtPgPort.Size = New-Object System.Drawing.Size(48, 25)
-$txtPgPort.BackColor = $BgDark
-$txtPgPort.ForeColor = [System.Drawing.Color]::White
-$txtPgPort.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$topPanel.Controls.Add($txtPgPort)
-
-$lblPgDb = New-Object System.Windows.Forms.Label
-$lblPgDb.Text = "DB:"
-$lblPgDb.ForeColor = $MutedText
-$lblPgDb.Location = New-Object System.Drawing.Point(500, 84)
-$lblPgDb.AutoSize = $true
-$topPanel.Controls.Add($lblPgDb)
-
-$txtPgDb = New-Object System.Windows.Forms.TextBox
-$txtPgDb.Text = "smart_food_life"
-$txtPgDb.Location = New-Object System.Drawing.Point(528, 81)
-$txtPgDb.Size = New-Object System.Drawing.Size(115, 25)
-$txtPgDb.BackColor = $BgDark
-$txtPgDb.ForeColor = [System.Drawing.Color]::White
-$txtPgDb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$topPanel.Controls.Add($txtPgDb)
-
-$lblPgUser = New-Object System.Windows.Forms.Label
-$lblPgUser.Text = "User:"
-$lblPgUser.ForeColor = $MutedText
-$lblPgUser.Location = New-Object System.Drawing.Point(652, 84)
-$lblPgUser.AutoSize = $true
-$topPanel.Controls.Add($lblPgUser)
-
-$txtPgUser = New-Object System.Windows.Forms.TextBox
-$txtPgUser.Text = "postgres"
-$txtPgUser.Location = New-Object System.Drawing.Point(690, 81)
-$txtPgUser.Size = New-Object System.Drawing.Size(80, 25)
-$txtPgUser.BackColor = $BgDark
-$txtPgUser.ForeColor = [System.Drawing.Color]::White
-$txtPgUser.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$topPanel.Controls.Add($txtPgUser)
-
-$lblPgPass = New-Object System.Windows.Forms.Label
-$lblPgPass.Text = "Pass:"
-$lblPgPass.ForeColor = $MutedText
-$lblPgPass.Location = New-Object System.Drawing.Point(778, 84)
-$lblPgPass.AutoSize = $true
-$topPanel.Controls.Add($lblPgPass)
-
-$txtPgPass = New-Object System.Windows.Forms.TextBox
-$txtPgPass.Text = "123456"
-$txtPgPass.Location = New-Object System.Drawing.Point(816, 81)
-$txtPgPass.Size = New-Object System.Drawing.Size(84, 25)
-$txtPgPass.BackColor = $BgDark
-$txtPgPass.ForeColor = [System.Drawing.Color]::White
-$txtPgPass.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$topPanel.Controls.Add($txtPgPass)
-
-# Row 4: Network Summary
-$lanSummary = Get-LanIpv4Summary
-$lblNetInfo = New-Object System.Windows.Forms.Label
-$lblNetInfo.Text = "IP LAN: $lanSummary   |   Emulator: 10.0.2.2:9000   |   Client đang nối: 0   |   Gói tin: 0"
-$lblNetInfo.ForeColor = [System.Drawing.Color]::FromArgb(125, 211, 252)
-$lblNetInfo.Location = New-Object System.Drawing.Point(16, 118)
-$lblNetInfo.AutoSize = $true
-$topPanel.Controls.Add($lblNetInfo)
-
-# Filter / Export Toolbar
-$toolPanel = New-Object System.Windows.Forms.Panel
-$toolPanel.Dock = [System.Windows.Forms.DockStyle]::Top
-$toolPanel.Height = 46
-$toolPanel.BackColor = $BgDark
-$form.Controls.Add($toolPanel)
-$toolPanel.BringToFront()
-
-$lblFilter = New-Object System.Windows.Forms.Label
-$lblFilter.Text = "Lọc log:"
-$lblFilter.ForeColor = $MutedText
-$lblFilter.Location = New-Object System.Drawing.Point(16, 14)
-$lblFilter.AutoSize = $true
-$toolPanel.Controls.Add($lblFilter)
-
-$cmbFilter = New-Object System.Windows.Forms.ComboBox
-$cmbFilter.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-$cmbFilter.Location = New-Object System.Drawing.Point(72, 10)
-$cmbFilter.Size = New-Object System.Drawing.Size(175, 26)
-$cmbFilter.BackColor = $BgPanel
-$cmbFilter.ForeColor = [System.Drawing.Color]::White
-[void]$cmbFilter.Items.AddRange(@("Tất cả log", "Chỉ gói tin CMD / RES", "Kết nối Client Socket", "Chỉ Lỗi (ERR)"))
-$cmbFilter.SelectedIndex = 0
-$toolPanel.Controls.Add($cmbFilter)
-
-$lblSearch = New-Object System.Windows.Forms.Label
-$lblSearch.Text = "Tìm:"
-$lblSearch.ForeColor = $MutedText
-$lblSearch.Location = New-Object System.Drawing.Point(260, 14)
-$lblSearch.AutoSize = $true
-$toolPanel.Controls.Add($lblSearch)
-
-$txtSearch = New-Object System.Windows.Forms.TextBox
-$txtSearch.Location = New-Object System.Drawing.Point(296, 11)
-$txtSearch.Size = New-Object System.Drawing.Size(220, 25)
-$txtSearch.BackColor = $BgPanel
-$txtSearch.ForeColor = [System.Drawing.Color]::White
-$txtSearch.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$toolPanel.Controls.Add($txtSearch)
-
-$btnClear = New-Object System.Windows.Forms.Button
-$btnClear.Text = "Xóa log"
-$btnClear.Location = New-Object System.Drawing.Point(662, 9)
-$btnClear.Size = New-Object System.Drawing.Size(90, 28)
-$btnClear.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-$btnClear.BackColor = $BgPanel
-$btnClear.ForeColor = $SlateText
-$btnClear.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnClear.FlatAppearance.BorderSize = 1
-$toolPanel.Controls.Add($btnClear)
-
-$btnCopy = New-Object System.Windows.Forms.Button
-$btnCopy.Text = "Copy Log"
-$btnCopy.Location = New-Object System.Drawing.Point(760, 9)
-$btnCopy.Size = New-Object System.Drawing.Size(96, 28)
-$btnCopy.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-$btnCopy.BackColor = $BgPanel
-$btnCopy.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248)
-$btnCopy.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnCopy.FlatAppearance.BorderSize = 1
-$toolPanel.Controls.Add($btnCopy)
-
-$btnExport = New-Object System.Windows.Forms.Button
-$btnExport.Text = "Xuất File Log (.txt)"
-$btnExport.Location = New-Object System.Drawing.Point(864, 9)
-$btnExport.Size = New-Object System.Drawing.Size(130, 28)
-$btnExport.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-$btnExport.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
-$btnExport.ForeColor = [System.Drawing.Color]::White
-$btnExport.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnExport.FlatAppearance.BorderSize = 0
-$btnExport.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
-$toolPanel.Controls.Add($btnExport)
-
-# Console Log RichTextBox
-$rtbLog = New-Object System.Windows.Forms.RichTextBox
-$rtbLog.Dock = [System.Windows.Forms.DockStyle]::Fill
-$rtbLog.BackColor = $BgConsole
-$rtbLog.ForeColor = $SlateText
-$rtbLog.Font = New-Object System.Drawing.Font("Consolas", 10)
-$rtbLog.ReadOnly = $true
-$rtbLog.WordWrap = $false
-$rtbLog.BorderStyle = [System.Windows.Forms.BorderStyle]::None
-$form.Controls.Add($rtbLog)
-$rtbLog.BringToFront()
-
-function Get-LogLineColor([string]$line) {
-    if ($line -match "ERR|LOI|STDERR|ERROR|KHONG HOP LE") { return [System.Drawing.Color]::FromArgb(248, 113, 113) }
-    if ($line -match "GOI TIN NHAN|CMD\||SUB\|") { return [System.Drawing.Color]::FromArgb(56, 189, 248) }
-    if ($line -match "\[SERVER XU LY\]") { return [System.Drawing.Color]::FromArgb(251, 191, 36) }
-    if ($line -match "TRA KET QUA|RES\|.*\|OK|BROADCAST") { return [System.Drawing.Color]::FromArgb(74, 222, 128) }
-    if ($line -match "\[SERVER\]") { return [System.Drawing.Color]::FromArgb(192, 132, 252) }
-    return $SlateText
+$script:Logs = New-Object 'System.Collections.Generic.List[string]'
+$script:State = 'stopped'
+$script:RestartRequested = $false
+$script:Closing = $false
+$script:Started = $null
+$script:StopAt = $null
+$script:Dirty = $false
+$Bg = [Drawing.ColorTranslator]::FromHtml('#101820')
+$Panel = [Drawing.ColorTranslator]::FromHtml('#1B2833')
+$Foreground = [Drawing.ColorTranslator]::FromHtml('#E5EDEF')
+$Green = [Drawing.ColorTranslator]::FromHtml('#16A36A')
+[Windows.Forms.Application]::EnableVisualStyles()
+$form = New-Object Windows.Forms.Form
+$form.Text = 'Smart Food Life — Server Manager'
+$form.Size = New-Object Drawing.Size(1180,820)
+$form.MinimumSize = New-Object Drawing.Size(940,700)
+$form.StartPosition = 'CenterScreen'
+$form.BackColor = $Bg
+$form.ForeColor = $Foreground
+$form.Font = New-Object Drawing.Font('Segoe UI',10)
+$form.AutoScaleMode = 'Dpi'
+$root = New-Object Windows.Forms.TableLayoutPanel
+$root.Dock = 'Fill'
+$root.Padding = New-Object Windows.Forms.Padding(24)
+$root.ColumnCount = 1
+$root.RowCount = 7
+foreach ($height in @(68,64,155,48,48,36)) { [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$height))) }
+[void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
+$form.Controls.Add($root)
+function Flow($row) {
+    $flow = New-Object Windows.Forms.FlowLayoutPanel
+    $flow.Dock = 'Fill'
+    $flow.WrapContents = $false
+    $root.Controls.Add($flow,0,$row)
+    return $flow
 }
-
-function Test-LineMatchesFilter([string]$line) {
-    $mode = $cmbFilter.SelectedIndex
-    if ($mode -eq 1 -and -not ($line -match "GOI TIN NHAN|TRA KET QUA|CMD\||RES\|")) { return $false }
-    if ($mode -eq 2 -and -not ($line -match "Tiep nhan ket noi|dong ket noi|KHOI DONG|BROADCAST")) { return $false }
-    if ($mode -eq 3 -and -not ($line -match "ERR|LOI|STDERR|ERROR")) { return $false }
-
-    $q = $txtSearch.Text.Trim()
-    if ($q.Length -gt 0 -and $line.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
-        return $false
-    }
-    return $true
+function Label($parent,$text,$width=180) {
+    $control = New-Object Windows.Forms.Label
+    $control.Text = $text
+    $control.Size = New-Object Drawing.Size($width,36)
+    $control.TextAlign = 'MiddleLeft'
+    $parent.Controls.Add($control)
+    return $control
 }
-
-function Append-ColoredLine([string]$line) {
-    if (-not (Test-LineMatchesFilter $line)) { return }
-    $rtbLog.SelectionStart = $rtbLog.TextLength
-    $rtbLog.SelectionLength = 0
-    $rtbLog.SelectionColor = Get-LogLineColor $line
-    $rtbLog.AppendText($line + [Environment]::NewLine)
-    $rtbLog.SelectionStart = $rtbLog.TextLength
-    $rtbLog.ScrollToCaret()
+function Button($parent,$text,$width=120) {
+    $control = New-Object Windows.Forms.Button
+    $control.Text = $text
+    $control.Size = New-Object Drawing.Size($width,34)
+    $control.FlatStyle = 'Flat'
+    $control.FlatAppearance.BorderSize = 0
+    $control.BackColor = $Panel
+    $control.ForeColor = $Foreground
+    $control.Cursor = 'Hand'
+    $parent.Controls.Add($control)
+    return $control
 }
-
-function Rebuild-ConsoleView {
-    $rtbLog.Clear()
-    foreach ($line in $AllLogs) {
-        if (Test-LineMatchesFilter $line) {
-            $rtbLog.SelectionStart = $rtbLog.TextLength
-            $rtbLog.SelectionLength = 0
-            $rtbLog.SelectionColor = Get-LogLineColor $line
-            $rtbLog.AppendText($line + [Environment]::NewLine)
+function Input($parent,$value,$width=120) {
+    $control = New-Object Windows.Forms.TextBox
+    $control.Text = $value
+    $control.Width = $width
+    $control.BackColor = $Bg
+    $control.ForeColor = $Foreground
+    $control.BorderStyle = 'FixedSingle'
+    $parent.Controls.Add($control)
+    return $control
+}
+$header = Flow 0
+$title = Label $header 'Smart Food Life' 250
+$title.Font = New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
+$status = Label $header 'Đã dừng' 190
+$start = Button $header 'Bật server'
+$start.BackColor = $Green
+$stop = Button $header 'Dừng' 90
+$restart = Button $header 'Khởi động lại' 130
+$stats = Flow 1
+$uptime = Label $stats 'Thời gian chạy   —' 280
+$clients = Label $stats 'Client kết nối   0' 250
+$commands = Label $stats 'Lệnh đã xử lý   0' 280
+foreach ($card in @($uptime,$clients,$commands)) {
+    $card.BackColor = $Panel
+    $card.Height = 48
+    $card.Padding = New-Object Windows.Forms.Padding(12,0,0,0)
+    $card.Font = New-Object Drawing.Font('Segoe UI',11)
+}
+$config = New-Object Windows.Forms.FlowLayoutPanel
+$config.Dock = 'Fill'
+$config.BackColor = $Panel
+$config.Padding = New-Object Windows.Forms.Padding(12)
+$config.WrapContents = $true
+$root.Controls.Add($config,0,2)
+[void](Label $config 'Cổng TCP' 85)
+$port = Input $config '9000' 65
+[void](Label $config 'Kho dữ liệu' 100)
+$mode = New-Object Windows.Forms.ComboBox
+$mode.DropDownStyle = 'DropDownList'
+$mode.Width = 175
+[void]$mode.Items.AddRange(@('PostgreSQL','JSON Offline'))
+$mode.SelectedIndex = 0
+$config.Controls.Add($mode)
+$sql = Button $config 'Mở SQL' 100
+$config.SetFlowBreak($sql,$true)
+[void](Label $config 'PG Host' 85)
+$pgHost = Input $config '127.0.0.1' 140
+[void](Label $config 'Cổng' 50)
+$pgPort = Input $config '5432' 65
+[void](Label $config 'Database' 85)
+$pgDb = Input $config 'smart_food_life' 170
+$config.SetFlowBreak($pgDb,$true)
+[void](Label $config 'Tài khoản' 85)
+$pgUser = Input $config 'postgres' 140
+[void](Label $config 'Mật khẩu' 90)
+$pgPass = Input $config '123456' 170
+$pgPass.UseSystemPasswordChar = $true
+$show = New-Object Windows.Forms.CheckBox
+$show.Text = 'Hiện mật khẩu'
+$show.Width = 150
+$config.Controls.Add($show)
+$network = Flow 3
+$address = New-Object Windows.Forms.ComboBox
+$address.DropDownStyle = 'DropDownList'
+$address.Width = 440
+$network.Controls.Add($address)
+$copyAddress = Button $network 'Sao chép IP' 120
+$refresh = Button $network 'Làm mới IP' 120
+$notice = Label $network '' 300
+$toolbar = Flow 4
+$filter = New-Object Windows.Forms.ComboBox
+$filter.DropDownStyle = 'DropDownList'
+$filter.Width = 145
+[void]$filter.Items.AddRange(@('Tất cả','Gói tin','Kết nối','Lỗi'))
+$filter.SelectedIndex = 0
+foreach ($combo in @($mode,$address,$filter)) {
+    $combo.FlatStyle = 'Flat'
+    $combo.BackColor = $Panel
+    $combo.ForeColor = $Foreground
+}
+$toolbar.Controls.Add($filter)
+$search = Input $toolbar '' 180
+$search.AccessibleName = 'Tìm nhật ký'
+$tip = New-Object Windows.Forms.ToolTip
+$tip.SetToolTip($search,'Tìm trong nhật ký')
+$auto = New-Object Windows.Forms.CheckBox
+$auto.Text = 'Tự cuộn'
+$auto.Checked = $true
+$auto.Width = 95
+$toolbar.Controls.Add($auto)
+$clear = Button $toolbar 'Xóa' 65
+$copy = Button $toolbar 'Sao chép' 95
+$export = Button $toolbar 'Xuất đang lọc' 125
+$exportAll = Button $toolbar 'Xuất tất cả' 115
+$log = New-Object Windows.Forms.RichTextBox
+$log.Dock = 'Fill'
+$log.ReadOnly = $true
+$log.WordWrap = $false
+$log.BackColor = [Drawing.ColorTranslator]::FromHtml('#0B1118')
+$log.ForeColor = $Foreground
+$log.BorderStyle = 'None'
+$log.Font = New-Object Drawing.Font('Consolas',10)
+$root.Controls.Add($log,0,6)
+function Refresh-Addresses {
+    $address.Items.Clear()
+    [void]$address.Items.Add("127.0.0.1:$($port.Text) — Localhost")
+    [void]$address.Items.Add("10.0.2.2:$($port.Text) — Android Emulator")
+    foreach ($ip in ((Get-LanIpv4Summary) -split ' \| ')) { [void]$address.Items.Add("${ip}:$($port.Text) — LAN") }
+    $address.SelectedIndex = 0
+}
+function Set-State($value) {
+    $script:State = $value
+    $status.Text = @{stopped='Đã dừng';starting='Đang khởi động';running='Đang chạy';stopping='Đang dừng';error='Lỗi'}[$value]
+    $status.ForeColor = if ($value -eq 'running') { $Green } elseif ($value -eq 'error') { [Drawing.Color]::Salmon } else { $Foreground }
+    $idle = $value -in @('stopped','error')
+    $start.Enabled = $idle
+    $stop.Enabled = $value -eq 'running'
+    $restart.Enabled = $value -eq 'running'
+    $config.Enabled = $idle
+    foreach ($field in @($pgHost,$pgPort,$pgDb,$pgUser,$pgPass,$show)) { $field.Enabled = $mode.SelectedIndex -eq 0 }
+}
+function Add-Log($line) {
+    $script:Logs.Add($line)
+    while ($script:Logs.Count -gt 3000) { $script:Logs.RemoveAt(0) }
+    $script:Dirty = $true
+}
+function Render-Logs {
+    $position = $log.SelectionStart
+    $rows = @($script:Logs | Where-Object {
+        $matchesKind = switch ($filter.SelectedIndex) { 1 { $_ -match 'GOI TIN|TRA KET QUA|BROADCAST' } 2 { $_ -match 'Client|Socket|KHOI DONG' } 3 { $_ -match 'ERR|LOI|ERROR|Exception' } default { $true } }
+        $matchesKind -and ($_.IndexOf($search.Text,[StringComparison]::OrdinalIgnoreCase) -ge 0)
+    })
+    $log.Text = $rows -join [Environment]::NewLine
+    $log.SelectionStart = if ($auto.Checked) { $log.TextLength } else { [Math]::Min($position,$log.TextLength) }
+    $log.ScrollToCaret()
+    $script:Dirty = $false
+}
+function Start-Server {
+    try {
+        $tcpPort = 0
+        if (-not [int]::TryParse($port.Text,[ref]$tcpPort) -or $tcpPort -lt 1 -or $tcpPort -gt 65535) { throw 'Cổng TCP phải từ 1 đến 65535.' }
+        $dbPort = 0
+        if ($mode.SelectedIndex -eq 0 -and (-not [int]::TryParse($pgPort.Text,[ref]$dbPort) -or $dbPort -lt 1 -or $dbPort -gt 65535 -or -not $pgHost.Text.Trim() -or -not $pgDb.Text.Trim() -or -not $pgUser.Text.Trim())) { throw 'Kiểm tra host, cổng, database và tài khoản PostgreSQL.' }
+        if (-not (Test-Path $DartExe) -or -not (Test-Path $ServerScript)) { throw 'Không tìm thấy Dart SDK hoặc file server.' }
+        if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains $tcpPort) { throw "Cổng $tcpPort đang được sử dụng." }
+        $dbMode = if ($mode.SelectedIndex -eq 0) { 'postgres' } else { 'json' }
+        $Runner.Start($DartExe,$RepoRoot,$ServerScript,$tcpPort,$dbMode,$pgHost.Text.Trim(),$pgPort.Text.Trim(),$pgDb.Text.Trim(),$pgUser.Text.Trim(),$pgPass.Text,$false)
+        $script:Started = $null
+        $clients.Text = 'Client kết nối   0'
+        $commands.Text = 'Lệnh đã xử lý   0'
+        $notice.Text = ''
+        Refresh-Addresses
+        Set-State 'starting'
+    } catch { $notice.Text = $_.Exception.Message; Add-Log "[ERROR] $($_.Exception.Message)"; Set-State 'error' }
+}
+function Stop-Server {
+    try { $Runner.RequestStop(); $script:StopAt = Get-Date; Set-State 'stopping' }
+    catch { $notice.Text = $_.Exception.Message }
+}
+$start.Add_Click({ Start-Server })
+$stop.Add_Click({ Stop-Server })
+$restart.Add_Click({ $script:RestartRequested = $true; Stop-Server })
+$show.Add_CheckedChanged({ $pgPass.UseSystemPasswordChar = -not $show.Checked })
+$mode.Add_SelectedIndexChanged({ Set-State $script:State })
+$refresh.Add_Click({ Refresh-Addresses })
+$port.Add_TextChanged({ Refresh-Addresses })
+$copyAddress.Add_Click({ if ($address.SelectedItem) { [Windows.Forms.Clipboard]::SetText(($address.SelectedItem -split ' — ')[0]); $notice.Text = 'Đã sao chép địa chỉ' } })
+$sql.Add_Click({ if (Test-Path $SqlFile) { Start-Process notepad.exe -ArgumentList ('"'+$SqlFile+'"') } })
+$filter.Add_SelectedIndexChanged({ Render-Logs })
+$search.Add_TextChanged({ $script:Dirty = $true })
+$clear.Add_Click({ $script:Logs.Clear(); Render-Logs })
+$copy.Add_Click({ if ($log.TextLength) { [Windows.Forms.Clipboard]::SetText($log.Text); $notice.Text = 'Đã sao chép nhật ký' } })
+function Export-Logs($all) {
+    $dialog = New-Object Windows.Forms.SaveFileDialog
+    $dialog.Filter = 'Nhật ký UTF-8 (*.txt)|*.txt'
+    $dialog.FileName = 'tcp_server_'+(Get-Date -Format 'yyyyMMdd_HHmmss')+'.txt'
+    try {
+        if ($dialog.ShowDialog() -eq 'OK') {
+            $content = if ($all) { $script:Logs -join [Environment]::NewLine } else { $log.Text }
+            [IO.File]::WriteAllText($dialog.FileName,$content,(New-Object Text.UTF8Encoding($true)))
+            $notice.Text = 'Đã xuất nhật ký'
         }
-    }
-    $rtbLog.SelectionStart = $rtbLog.TextLength
-    $rtbLog.ScrollToCaret()
+    } catch { $notice.Text = $_.Exception.Message } finally { $dialog.Dispose() }
 }
-
-function Update-NetStats([string]$line) {
-    if ($line -match "Tong Client:\s*(\d+)") { $script:ConnectedClients = [int]$Matches[1] }
-    elseif ($line -match "Con lai:\s*(\d+)") { $script:ConnectedClients = [int]$Matches[1] }
-    if ($line -match "GOI TIN NHAN \(#(\d+)\)") { $script:TotalPackets = [int]$Matches[1] }
-
-    $p = $txtPort.Text.Trim()
-    $lblNetInfo.Text = "IP LAN: $lanSummary   |   Emulator: 10.0.2.2:$p   |   Client đang nối: $($script:ConnectedClients)   |   Gói tin: $($script:TotalPackets)"
-}
-
-function Sync-RunningUiState([bool]$isRunning) {
-    $btnStart.Enabled = -not $isRunning
-    $btnStop.Enabled = $isRunning
-    $txtPort.Enabled = -not $isRunning
-    $cmbDbMode.Enabled = -not $isRunning
-    if ($isRunning) {
-        $p = $txtPort.Text.Trim()
-        $lblStatus.Text = "  ● ĐANG CHẠY (:$p)  "
-        $lblStatus.BackColor = [System.Drawing.Color]::FromArgb(6, 78, 59)
-        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(110, 231, 183)
-    } else {
-        $lblStatus.Text = "  ● ĐÃ TẮT (STOPPED)  "
-        $lblStatus.BackColor = [System.Drawing.Color]::FromArgb(120, 53, 15)
-        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(252, 211, 77)
-        $script:ConnectedClients = 0
-        Update-NetStats ""
-    }
-}
-
-$btnStart.Add_Click({
-    $port = 9000
-    if (-not [int]::TryParse($txtPort.Text.Trim(), [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
-        [System.Windows.Forms.MessageBox]::Show("Port phải nằm trong khoảng 1..65535.", "Port không hợp lệ", "OK", "Warning") | Out-Null
-        return
-    }
-    if (-not (Test-Path $DartExe)) {
-        [System.Windows.Forms.MessageBox]::Show("Không tìm thấy Dart SDK tại: $DartExe", "Thiếu Dart SDK", "OK", "Error") | Out-Null
-        return
-    }
-    $script:TotalPackets = 0
-    $script:ConnectedClients = 0
-    $mode = if ($cmbDbMode.SelectedIndex -eq 0) { "postgres" } else { "json" }
-    $Runner.Start(
-        $DartExe,
-        $RepoRoot,
-        $ServerScript,
-        $port,
-        $mode,
-        $txtPgHost.Text.Trim(),
-        $txtPgPort.Text.Trim(),
-        $txtPgDb.Text.Trim(),
-        $txtPgUser.Text.Trim(),
-        $txtPgPass.Text,
-        $false
-    )
-    Sync-RunningUiState $true
-})
-
-$btnStop.Add_Click({
-    $Runner.Stop()
-    $stopLine = "[$(Get-Date -Format 'HH:mm:ss.fff')] [MANAGER] Người dùng đã tắt Dart TCP Server."
-    $AllLogs.Add($stopLine)
-    Append-ColoredLine $stopLine
-    Sync-RunningUiState $false
-})
-
-$btnClear.Add_Click({
-    $AllLogs.Clear()
-    $rtbLog.Clear()
-})
-
-$btnCopy.Add_Click({
-    if ($rtbLog.TextLength -gt 0) {
-        [System.Windows.Forms.Clipboard]::SetText($rtbLog.Text)
-        [System.Windows.Forms.MessageBox]::Show("Đã sao chép toàn bộ log đang hiển thị vào Clipboard.", "Thành công", "OK", "Information") | Out-Null
-    }
-})
-
-$btnExport.Add_Click({
-    if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
-    $dlg = New-Object System.Windows.Forms.SaveFileDialog
-    $dlg.InitialDirectory = $LogsDir
-    $dlg.Filter = "Log files (*.log;*.txt)|*.log;*.txt|All files (*.*)|*.*"
-    $dlg.FileName = "tcp_server_log_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".txt"
-    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        $content = ($AllLogs -join [Environment]::NewLine)
-        [System.IO.File]::WriteAllText($dlg.FileName, $content, (New-Object System.Text.UTF8Encoding($true)))
-        [System.Windows.Forms.MessageBox]::Show("Đã xuất $($AllLogs.Count) dòng log ra file:`n$($dlg.FileName)", "Xuất Log thành công", "OK", "Information") | Out-Null
-    }
-})
-
-$btnSql.Add_Click({
-    if (Test-Path $SqlFile) {
-        Start-Process notepad.exe "`"$SqlFile`""
-    }
-})
-
-$cmbFilter.Add_SelectedIndexChanged({ Rebuild-ConsoleView })
-$txtSearch.Add_TextChanged({ Rebuild-ConsoleView })
-
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 150
+$export.Add_Click({ Export-Logs $false })
+$exportAll.Add_Click({ Export-Logs $true })
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 250
 $timer.Add_Tick({
-    $lines = $Runner.DrainLogs()
-    if ($lines.Length -gt 0) {
-        foreach ($line in $lines) {
-            $AllLogs.Add($line)
-            if ($AllLogs.Count -gt 3000) { $AllLogs.RemoveAt(0) }
-            Update-NetStats $line
-            Append-ColoredLine $line
+    foreach ($line in $Runner.DrainLogs()) {
+        if ($line.StartsWith('@manager ')) {
+            try {
+                $event = $line.Substring(9) | ConvertFrom-Json
+                $clients.Text = "Client kết nối   $($event.clients)"
+                $commands.Text = "Lệnh đã xử lý   $($event.commands)"
+                if ($event.type -eq 'ready' -and $script:State -eq 'starting') { $script:Started = Get-Date; Set-State 'running' }
+            } catch { Add-Log '[ERROR] Sự kiện quản lý không hợp lệ' }
+        } else { Add-Log $line }
+    }
+    if ($script:Started -and $Runner.IsRunning) { $uptime.Text = 'Thời gian chạy   '+((Get-Date)-$script:Started).ToString('hh\:mm\:ss') }
+    if (-not $Runner.IsRunning -and $script:State -in @('starting','running','stopping')) {
+        $stoppedByUser = $script:State -eq 'stopping'
+        if ($stoppedByUser) { Set-State 'stopped' } else { Set-State 'error'; $notice.Text = 'Server đã thoát. Xem nhật ký lỗi.' }
+        $clients.Text = 'Client kết nối   0'
+        if ($script:Closing) { $form.Close() }
+        elseif ($script:RestartRequested) { $script:RestartRequested = $false; Start-Server }
+    }
+    if ($script:State -eq 'stopping' -and ((Get-Date)-$script:StopAt).TotalSeconds -gt 10) {
+        $timer.Stop()
+        try {
+            $answer = [Windows.Forms.MessageBox]::Show($form,'Server đang chờ tác vụ hoàn tất. Buộc dừng có thể gián đoạn tác vụ. Buộc dừng ngay? Chọn No để tiếp tục đợi.','Đang dừng server','YesNo','Warning')
+            if ($answer -eq 'Yes') { $Runner.Stop() }
+        } finally {
+            $script:StopAt = Get-Date
+            if (-not $form.IsDisposed) { $timer.Start() }
         }
     }
-    if (-not $Runner.IsRunning -and $btnStop.Enabled) {
-        Sync-RunningUiState $false
+    if ($script:Dirty -and $auto.Checked) { Render-Logs }
+    elseif ($script:Dirty -and ($search.Focused -or $filter.Focused -or -not $Runner.IsRunning)) { Render-Logs }
+})
+$form.Add_FormClosing({
+    param($sender,$e)
+    if ($Runner.IsRunning) {
+        $e.Cancel = $true
+        if (-not $script:Closing -and [Windows.Forms.MessageBox]::Show('Dừng server và thoát?','Đóng Server Manager','OKCancel','Question') -eq 'OK') {
+            $script:Closing = $true
+            $script:RestartRequested = $false
+            Stop-Server
+        }
     }
 })
+$form.Add_FormClosed({ $timer.Stop(); $Runner.Stop() })
+Refresh-Addresses
+Set-State 'stopped'
+Add-Log '[MANAGER] Sẵn sàng. Chọn kho dữ liệu và bật server.'
+Render-Logs
 $timer.Start()
-
-$form.Add_Shown({
-    $form.TopMost = $true
-    $form.Activate()
-    $form.TopMost = $false
-})
-
-$form.Add_FormClosing({
-    $timer.Stop()
-    $Runner.Stop()
-})
-
-$initMsg = "[$(Get-Date -Format 'HH:mm:ss.fff')] [MANAGER] Sẵn sàng. Chọn PostgreSQL (Port 5432) hoặc JSON Offline rồi bấm '▶ Bật Server'."
-$AllLogs.Add($initMsg)
-Append-ColoredLine $initMsg
-
 [void]$form.ShowDialog()
+$timer.Dispose()
+$form.Dispose()
