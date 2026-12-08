@@ -181,6 +181,21 @@ class ShoppingListController extends StateNotifier<AsyncValue<void>> {
       return false;
     }
   }
+
+  Future<bool> completeList({
+    required String userId,
+    required String listId,
+  }) async {
+    state = const AsyncValue.loading();
+    try {
+      await _service.completeList(userId: userId, listId: listId);
+      state = const AsyncValue.data(null);
+      return true;
+    } catch (e, st) {
+      state = AsyncValue.error(e, st);
+      return false;
+    }
+  }
 }
 
 final shoppingListControllerProvider =

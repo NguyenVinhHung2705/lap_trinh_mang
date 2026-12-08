@@ -120,10 +120,14 @@ class Recipe {
 
   /// Checks if [userId] is allowed to view this recipe (Public, System, or Owner).
   bool canUserAccess(String userId) {
-    if (visibility == RecipeVisibility.public ||
-        visibility == RecipeVisibility.system ||
-        source == RecipeSource.system) {
+    if (visibility == RecipeVisibility.public) {
       return true;
+    }
+    // SYSTEM recipes must also be marked as system-originated. This prevents
+    // a legacy/user-owned row that only changed its visibility value to SYSTEM
+    // from becoming visible to every account.
+    if (visibility == RecipeVisibility.system || source == RecipeSource.system) {
+      return source == RecipeSource.system || authorId == userId;
     }
     return authorId == userId;
   }

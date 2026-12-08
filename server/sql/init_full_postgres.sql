@@ -31,6 +31,16 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE user_profiles
+  ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'USER';
+ALTER TABLE user_profiles
+  ADD COLUMN IF NOT EXISTS last_ip TEXT;
+ALTER TABLE user_profiles
+  ADD COLUMN IF NOT EXISTS last_ip_location TEXT;
+ALTER TABLE user_profiles
+  ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+ALTER TABLE user_profiles
+  ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- ----------------------------------------------------------------------------
 -- 2. DANH MỤC ĐƠN VỊ & THỰC PHẨM TOÀN CỤC (MOD-01 / MOD-02 / MOD-03 / MOD-04)
@@ -163,6 +173,8 @@ CREATE TABLE IF NOT EXISTS cong_thuc (
   loai TEXT NOT NULL DEFAULT 'USER',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE cong_thuc
+  ADD COLUMN IF NOT EXISTS pham_vi_hien_thi TEXT NOT NULL DEFAULT 'PRIVATE';
 
 CREATE TABLE IF NOT EXISTS nguyen_lieu_cong_thuc (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

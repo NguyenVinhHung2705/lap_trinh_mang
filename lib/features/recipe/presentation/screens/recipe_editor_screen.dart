@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../../auth/presentation/providers/auth_providers.dart' as auth;
 import '../../data/models/recipe.dart';
 import '../../data/models/recipe_ingredient.dart';
 import '../providers/recipe_detail_provider.dart';
@@ -182,6 +183,11 @@ class _RecipeEditorScreenState extends ConsumerState<RecipeEditorScreen> {
 
     try {
       final userId = ref.read(currentUserIdProvider);
+      final canManageSystemRecipes = ref
+              .read(auth.userProfileProvider(userId))
+              .value
+              ?.isSystemAdmin ??
+          false;
       final service = ref.read(recipeServiceProvider);
 
       final baseServings = double.parse(_baseServingsController.text.trim());
@@ -197,8 +203,14 @@ class _RecipeEditorScreenState extends ConsumerState<RecipeEditorScreen> {
         imageUrl: _imageUrlController.text.trim().isEmpty ? null : _imageUrlController.text.trim(),
         baseServings: baseServings,
         cookingMinutes: cookingMinutes,
-        source: RecipeSource.user,
-        visibility: _visibility,
+        source: (_visibility == RecipeVisibility.system &&
+                canManageSystemRecipes)
+            ? RecipeSource.system
+            : RecipeSource.user,
+        visibility: _visibility == RecipeVisibility.system &&
+                !canManageSystemRecipes
+            ? RecipeVisibility.private
+            : _visibility,
       );
 
       final ingredientList = _ingredients.map((draft) {
@@ -223,12 +235,14 @@ class _RecipeEditorScreenState extends ConsumerState<RecipeEditorScreen> {
           userId: userId,
           recipe: recipe,
           ingredients: ingredientList,
+          canManageSystemRecipes: canManageSystemRecipes,
         );
       } else {
         await service.updateRecipe(
           userId: userId,
           recipe: recipe,
           ingredients: ingredientList,
+          canManageSystemRecipes: canManageSystemRecipes,
         );
         ref.invalidate(recipeDetailDataProvider(widget.recipeId!));
       }
@@ -260,6 +274,16 @@ class _RecipeEditorScreenState extends ConsumerState<RecipeEditorScreen> {
     }
 
     final isEditing = widget.recipeId != null;
+    final userId = ref.watch(currentUserIdProvider);
+    final canManageSystemRecipes = ref
+            .watch(auth.userProfileProvider(userId))
+            .value
+            ?.isSystemAdmin ??
+        false;
+    final displayedVisibility = !canManageSystemRecipes &&
+            _visibility == RecipeVisibility.system
+        ? RecipeVisibility.private
+        : _visibility;
 
     return Scaffold(
       backgroundColor: RecipeEditorScreen.background,
@@ -349,9 +373,13 @@ class _RecipeEditorScreenState extends ConsumerState<RecipeEditorScreen> {
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<RecipeVisibility>(
-                    value: _visibility,
+                    value: displayedVisibility,
                     decoration: _inputDecoration('Quyền riêng tư'),
-                    items: RecipeVisibility.values.map((v) {
+                    items: RecipeVisibility.values
+                        .where((v) =>
+                            v != RecipeVisibility.system ||
+                            canManageSystemRecipes)
+                        .map((v) {
                       return DropdownMenuItem(
                         value: v,
                         child: Text(v.labelVi),

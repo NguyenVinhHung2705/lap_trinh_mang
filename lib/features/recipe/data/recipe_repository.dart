@@ -72,6 +72,7 @@ class RecipeRepository {
       'khau_phan': recipe.baseServings.round(),
       'thoi_gian_nau': recipe.cookingMinutes,
       'loai': recipe.source == RecipeSource.system ? 'SYSTEM' : 'USER',
+      'pham_vi_hien_thi': recipe.visibility.value,
     };
     if (_isValidUuid(recipe.id)) {
       row['id'] = recipe.id;
@@ -89,9 +90,14 @@ class RecipeRepository {
     final cookingTime = ((row['thoi_gian_nau'] as num?) ?? 0).toInt();
     final loaiStr = (row['loai'] as String? ?? 'USER').toUpperCase();
     final source = loaiStr == 'SYSTEM' ? RecipeSource.system : RecipeSource.user;
-    final visibility = loaiStr == 'SYSTEM'
-        ? RecipeVisibility.system
-        : (authorId == 'system' ? RecipeVisibility.public : RecipeVisibility.private);
+    final rawVisibility = (row['pham_vi_hien_thi'] as String?)?.toUpperCase();
+    final visibility = rawVisibility != null
+        ? RecipeVisibility.fromValue(rawVisibility)
+        : (loaiStr == 'SYSTEM'
+            ? RecipeVisibility.system
+            : (authorId == 'system'
+                ? RecipeVisibility.public
+                : RecipeVisibility.private));
     final createdAt = _toDateTime(row['created_at']);
 
     return Recipe(
@@ -178,12 +184,23 @@ class RecipeRepository {
         if (savedIds.isEmpty) return const [];
       }
 
-      final rows = await _supabase
-          .from('cong_thuc')
-          .select()
-          .or('ma_tac_gia.eq.$userId,loai.eq.SYSTEM');
-
-      final List<Map<String, dynamic>> data = List<Map<String, dynamic>>.from(rows);
+      List<Map<String, dynamic>> data;
+      try {
+        final rows = await _supabase
+            .from('cong_thuc')
+            .select()
+            .or(
+              'ma_tac_gia.eq.$userId,loai.eq.SYSTEM,pham_vi_hien_thi.eq.PUBLIC',
+            );
+        data = List<Map<String, dynamic>>.from(rows);
+      } catch (_) {
+        // Compatibility with databases created before pham_vi_hien_thi.
+        final rows = await _supabase
+            .from('cong_thuc')
+            .select()
+            .or('ma_tac_gia.eq.$userId,loai.eq.SYSTEM');
+        data = List<Map<String, dynamic>>.from(rows);
+      }
       if (data.isEmpty) {
         return _filterMemoryRecipes(
           userId: userId,
@@ -466,8 +483,10 @@ class RecipeRepository {
             .from('nguyen_lieu_cong_thuc')
             .insert(ingredientToRow(ing, recipe.id));
       }
-    } catch (_) {
-      // Offline fallback
+    } catch (error) {
+      // Do not report success when the visibility update was rejected by the
+      // backend. The caller must be able to show the real persistence error.
+      throw RecipeException('KhÃ´ng thá»ƒ lÆ°u thay Ä‘á»•i cÃ´ng thá»©c: $error');
     }
   }
 

@@ -24,8 +24,10 @@ class FoodCard extends StatelessWidget {
         badgeLabel = 'Đã hết hạn';
         break;
       case ExpiryStatus.warning:
-        badgeBg = AppColors.statusWarningTint;
-        badgeText = AppColors.statusWarning;
+        // Near-expiry food needs the same urgent visual treatment as the
+        // priority-use banner on the pantry home screen.
+        badgeBg = AppColors.statusDangerTint;
+        badgeText = AppColors.statusDanger;
         badgeLabel = 'Sắp hết hạn';
         break;
       case ExpiryStatus.good:

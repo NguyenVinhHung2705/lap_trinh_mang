@@ -476,19 +476,19 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
                     vertical: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.statusWarningTint,
+                    color: AppColors.statusDangerTint,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
                       color: selectedStatus == 'Ưu tiên dùng'
-                          ? AppColors.statusWarning
-                          : AppColors.statusWarning.withOpacity(0.3),
+                          ? AppColors.statusDanger
+                          : AppColors.statusDanger.withOpacity(0.3),
                     ),
                   ),
                   child: Row(
                     children: [
                       const Icon(
                         Icons.warning_amber_rounded,
-                        color: AppColors.statusWarning,
+                        color: AppColors.statusDanger,
                         size: 22,
                       ),
                       const SizedBox(width: 10),
@@ -509,7 +509,7 @@ class _PantryHomeScreenState extends ConsumerState<PantryHomeScreen> {
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
-                          color: AppColors.statusWarning,
+                          color: AppColors.statusDanger,
                         ),
                       ),
                     ],

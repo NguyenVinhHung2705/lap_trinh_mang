@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
+import '../../../home/presentation/screens/main_navigation_shell.dart';
 import '../providers/auth_providers.dart';
-import 'profile_screen.dart';
 import 'sign_in_screen.dart';
 import 'verify_email_screen.dart';
 
@@ -45,7 +45,8 @@ class AuthGateScreen extends ConsumerWidget {
       ),
       data: (user) {
         if (user == null) return const SignInScreen();
-        return authenticatedBuilder?.call(context) ?? const ProfileScreen();
+        return authenticatedBuilder?.call(context) ??
+            const MainNavigationShell();
       },
     );
   }

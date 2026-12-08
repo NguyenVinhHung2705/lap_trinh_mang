@@ -713,10 +713,17 @@ class ShoppingRepository {
       }
       final idx = _memoryLists.indexWhere((l) => l.id == listId);
       if (idx != -1) {
-        _memoryLists[idx] = _memoryLists[idx].copyWith(
+        final current = _memoryLists[idx];
+        final shouldComplete = total > 0 && synced >= total;
+        _memoryLists[idx] = current.copyWith(
           totalItems: total,
           boughtItems: bought,
           syncedItems: synced,
+          status: shouldComplete
+              ? ShoppingListStatus.completed
+              : (current.isCompleted ? ShoppingListStatus.open : current.status),
+          completedAt: shouldComplete ? (current.completedAt ?? DateTime.now()) : null,
+          clearCompletedAt: !shouldComplete,
         );
       }
       _notifyMemoryChanged();

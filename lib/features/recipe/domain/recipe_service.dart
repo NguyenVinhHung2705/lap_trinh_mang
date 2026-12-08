@@ -149,7 +149,12 @@ class RecipeService {
     required String userId,
     required Recipe recipe,
     required List<RecipeIngredient> ingredients,
+    bool canManageSystemRecipes = false,
   }) async {
+    _validateSystemVisibility(
+      recipe.visibility,
+      canManageSystemRecipes: canManageSystemRecipes,
+    );
     _validateRecipeInputs(recipe, ingredients);
 
     final preparedRecipe = recipe.copyWith(authorId: userId);
@@ -164,7 +169,12 @@ class RecipeService {
     required String userId,
     required Recipe recipe,
     required List<RecipeIngredient> ingredients,
+    bool canManageSystemRecipes = false,
   }) async {
+    _validateSystemVisibility(
+      recipe.visibility,
+      canManageSystemRecipes: canManageSystemRecipes,
+    );
     _validateRecipeInputs(recipe, ingredients);
     await _recipeRepository.updateRecipe(
       userId: userId,
@@ -221,6 +231,17 @@ class RecipeService {
       if (ing.baseQuantity <= 0) {
         throw RecipeException('Định lượng cho "${ing.foodName}" phải lớn hơn 0.');
       }
+    }
+  }
+
+  static void _validateSystemVisibility(
+    RecipeVisibility visibility, {
+    required bool canManageSystemRecipes,
+  }) {
+    if (visibility == RecipeVisibility.system && !canManageSystemRecipes) {
+      throw const RecipeException(
+        'Chỉ tài khoản quản trị hệ thống mới được tạo hoặc chỉnh sửa công thức Hệ thống.',
+      );
     }
   }
 }

@@ -53,6 +53,37 @@ class PostgresDataStore implements ServerDataStore {
       ),
     );
     _conn = conn;
+    // Apply small, backward-compatible schema migrations for databases that
+    // were created before newer module columns were introduced.
+    try {
+      await conn.execute(
+        "ALTER TABLE IF EXISTS cong_thuc "
+        "ADD COLUMN IF NOT EXISTS pham_vi_hien_thi TEXT NOT NULL DEFAULT 'PRIVATE'",
+      );
+      await conn.execute(
+        "ALTER TABLE IF EXISTS user_profiles "
+        "ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'USER'",
+      );
+      await conn.execute(
+        "ALTER TABLE IF EXISTS user_profiles "
+        "ADD COLUMN IF NOT EXISTS last_ip TEXT",
+      );
+      await conn.execute(
+        "ALTER TABLE IF EXISTS user_profiles "
+        "ADD COLUMN IF NOT EXISTS last_ip_location TEXT",
+      );
+      await conn.execute(
+        "ALTER TABLE IF EXISTS user_profiles "
+        "ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ",
+      );
+      await conn.execute(
+        "ALTER TABLE IF EXISTS user_profiles "
+        "ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT FALSE",
+      );
+    } catch (_) {
+      // A managed database may deny DDL to the application user. Continue so
+      // databases that already contain the column remain fully usable.
+    }
     await _loadColumnMetadata(conn);
     return conn;
   }
@@ -165,6 +196,10 @@ class PostgresDataStore implements ServerDataStore {
           final params = payload['params'] is Map
               ? Map<String, dynamic>.from(payload['params'] as Map)
               : <String, dynamic>{};
+          // Preserve the identity established by the TCP connection. These
+          // fields are server-owned and must not come from the client payload.
+          params['_authUid'] = payload['_authUid'];
+          params['_clientIp'] = payload['_clientIp'];
           return await _executeRpc(conn, rpc, params);
       }
 
@@ -250,7 +285,24 @@ class PostgresDataStore implements ServerDataStore {
         code: 'wrong-password',
       );
     }
+    final ip = payload['_clientIp']?.toString();
+    if (ip != null && ip.isNotEmpty) {
+      await conn.execute(Sql.named(
+        "UPDATE user_profiles SET last_ip=@ip, last_ip_location=@location, last_seen_at=NOW(), is_online=TRUE, updated_at=NOW() WHERE id=@uid",
+      ), parameters: {
+        'uid': map['uid']?.toString(),
+        'ip': ip,
+        'location': _ipLocationLabel(ip),
+      });
+    }
     return _toPublicAccount(map);
+  }
+
+  String _ipLocationLabel(String ip) {
+    if (ip == '127.0.0.1' || ip == '::1' || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('172.')) {
+      return 'Mạng nội bộ / máy ảo (không định vị được)';
+    }
+    return 'Chưa định vị tự động';
   }
 
   Future<Map<String, dynamic>> _authRegister(
@@ -303,8 +355,8 @@ class PostgresDataStore implements ServerDataStore {
       );
       await session.execute(
         Sql.named(
-          'INSERT INTO user_profiles (id, email, display_name, email_verified) '
-          'VALUES (@uid, @email, @name, TRUE) '
+          "INSERT INTO user_profiles (id, email, display_name, email_verified, role) "
+          "VALUES (@uid, @email, @name, TRUE, 'USER') "
           'ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, updated_at = NOW()',
         ),
         parameters: {'uid': uid, 'email': email, 'name': name},
@@ -681,6 +733,30 @@ class PostgresDataStore implements ServerDataStore {
     Map<String, dynamic> params,
   ) async {
     switch (rpcName) {
+      case 'admin_list_users':
+        await _assertAdmin(conn, params);
+        final rows = await conn.execute(Sql.named(
+          'SELECT a.uid, a.email, a.display_name, a.phone_number, '
+          'a.email_verified, a.created_at, p.role, p.last_ip, p.last_ip_location, '
+          'p.last_seen_at, p.is_online, CASE WHEN COALESCE(p.is_online,FALSE)=FALSE THEN \'offline\' '
+          'WHEN p.last_seen_at >= NOW() - INTERVAL \'5 minutes\' THEN \'online\' ELSE \'idle\' END AS presence_status '
+          'FROM accounts a LEFT JOIN user_profiles p ON p.id = a.uid '
+          'ORDER BY a.created_at DESC',
+        ));
+        return rows.map((r) => _normalizePgRow('user_profiles', r.toColumnMap())).toList();
+      case 'admin_create_user':
+        await _assertAdmin(conn, params);
+        return await _adminCreateUser(conn, params);
+      case 'admin_update_user':
+        await _assertAdmin(conn, params);
+        return await _adminUpdateUser(conn, params);
+      case 'admin_delete_user':
+        await _assertAdmin(conn, params);
+        return await _adminDeleteUser(conn, params);
+      case 'presence_heartbeat':
+        return await _presenceUpdate(conn, params, online: true);
+      case 'presence_offline':
+        return await _presenceUpdate(conn, params, online: false);
       case 'complete_meal_fefo':
         final res = await conn.execute(
           Sql.named(
@@ -727,6 +803,114 @@ class PostgresDataStore implements ServerDataStore {
           code: 'PGRST202',
         );
     }
+  }
+
+  Future<void> _assertAdmin(Connection conn, Map<String, dynamic> params) async {
+    final uid = params['_authUid']?.toString() ?? '';
+    final requestedUid = params['callerUid']?.toString() ?? '';
+    if (uid.isEmpty || (requestedUid.isNotEmpty && requestedUid != uid)) {
+      throw TcpStoreException(message: 'Phiên đăng nhập không hợp lệ.', code: 'UNAUTHENTICATED');
+    }
+    final rows = await conn.execute(Sql.named(
+      "SELECT role FROM user_profiles WHERE id = @uid LIMIT 1",
+    ), parameters: {'uid': uid});
+    final role = rows.isEmpty ? '' : rows.first[0]?.toString().toUpperCase();
+    if (role != 'ADMIN' && role != 'SYSTEM_ADMIN') {
+      throw TcpStoreException(message: 'Bạn không có quyền quản trị tài khoản.', code: 'FORBIDDEN');
+    }
+  }
+
+  Future<Map<String, dynamic>> _presenceUpdate(Connection conn, Map<String, dynamic> p, {required bool online}) async {
+    final uid = p['_authUid']?.toString() ?? '';
+    if (uid.isEmpty || (p['uid']?.toString().isNotEmpty == true && p['uid']?.toString() != uid)) {
+      throw TcpStoreException(message: 'Phiên đăng nhập không hợp lệ.', code: 'UNAUTHENTICATED');
+    }
+    await conn.execute(Sql.named(
+      'UPDATE user_profiles SET is_online=@online::boolean, last_seen_at=NOW(), updated_at=NOW() WHERE id=@uid',
+    ), parameters: {'uid': uid, 'online': online.toString()});
+    return {'status': online ? 'ONLINE' : 'OFFLINE', 'uid': uid};
+  }
+
+  Future<Map<String, dynamic>> _adminCreateUser(Connection conn, Map<String, dynamic> p) async {
+    final email = (p['email'] ?? '').toString().trim().toLowerCase();
+    final password = (p['password'] ?? '').toString();
+    final name = (p['displayName'] ?? '').toString().trim();
+    final role = (p['role'] ?? 'USER').toString().toUpperCase();
+    if (email.isEmpty || !email.contains('@') || password.length < 6) {
+      throw TcpStoreException(message: 'Email hoặc mật khẩu không hợp lệ.', code: 'BAD_REQUEST');
+    }
+    final uid = _generateUuid();
+    await conn.runTx((session) async {
+      await session.execute(Sql.named(
+        'INSERT INTO accounts (uid,email,password,display_name,email_verified) VALUES (@uid,@email,@password,@name,TRUE)',
+      ), parameters: {'uid': uid, 'email': email, 'password': password, 'name': name.isEmpty ? email.split('@').first : name});
+      await session.execute(Sql.named(
+        "INSERT INTO user_profiles (id,email,display_name,email_verified,role) VALUES (@uid,@email,@name,TRUE,@role)",
+      ), parameters: {'uid': uid, 'email': email, 'name': name.isEmpty ? email.split('@').first : name, 'role': role == 'ADMIN' ? 'ADMIN' : 'USER'});
+    });
+    return {'uid': uid, 'email': email, 'displayName': name.isEmpty ? email.split('@').first : name, 'role': role == 'ADMIN' ? 'ADMIN' : 'USER'};
+  }
+
+  Future<Map<String, dynamic>> _adminUpdateUser(Connection conn, Map<String, dynamic> p) async {
+    final uid = p['uid']?.toString() ?? '';
+    final name = p['displayName']?.toString();
+    final phone = p['phoneNumber']?.toString();
+    final role = p['role']?.toString().toUpperCase();
+    final password = p['password']?.toString();
+    if (role == 'USER') {
+      final target = await conn.execute(Sql.named(
+        "SELECT role FROM user_profiles WHERE id=@uid LIMIT 1",
+      ), parameters: {'uid': uid});
+      final adminCount = await conn.execute(Sql.named(
+        "SELECT COUNT(*) FROM user_profiles WHERE role IN ('ADMIN','SYSTEM_ADMIN')",
+      ));
+      if (target.isNotEmpty &&
+          (target.first[0]?.toString().toUpperCase() == 'ADMIN' ||
+              target.first[0]?.toString().toUpperCase() == 'SYSTEM_ADMIN') &&
+          int.tryParse(adminCount.first[0].toString()) == 1) {
+        throw TcpStoreException(message: 'Không thể hạ ADMIN cuối cùng xuống USER.', code: 'BAD_REQUEST');
+      }
+    }
+    await conn.runTx((session) async {
+      if (name != null || phone != null || password != null) {
+        final sets = <String>[];
+        final values = <String, Object?>{'uid': uid};
+        if (name != null) { sets.add('display_name=@name'); values['name'] = name; }
+        if (phone != null) { sets.add('phone_number=@phone'); values['phone'] = phone.isEmpty ? null : phone; }
+        if (password != null && password.isNotEmpty) { sets.add('password=@password'); values['password'] = password; }
+        await session.execute(Sql.named('UPDATE accounts SET ${sets.join(', ')}, updated_at=NOW() WHERE uid=@uid'), parameters: values);
+      }
+      if (role != null && (role == 'USER' || role == 'ADMIN')) {
+        await session.execute(Sql.named('UPDATE user_profiles SET role=@role, display_name=COALESCE(@name, display_name), phone_number=COALESCE(@phone, phone_number), updated_at=NOW() WHERE id=@uid'), parameters: {'uid': uid, 'role': role, 'name': name, 'phone': phone});
+      } else if (name != null || phone != null) {
+        await session.execute(Sql.named('UPDATE user_profiles SET display_name=COALESCE(@name, display_name), phone_number=COALESCE(@phone, phone_number), updated_at=NOW() WHERE id=@uid'), parameters: {'uid': uid, 'name': name, 'phone': phone});
+      }
+    });
+    return {'status': 'UPDATED', 'uid': uid};
+  }
+
+  Future<Map<String, dynamic>> _adminDeleteUser(Connection conn, Map<String, dynamic> p) async {
+    final uid = p['uid']?.toString() ?? '';
+    if (uid == p['callerUid']?.toString()) {
+      throw TcpStoreException(message: 'Không thể tự xóa tài khoản ADMIN đang đăng nhập.', code: 'BAD_REQUEST');
+    }
+    final target = await conn.execute(Sql.named(
+      "SELECT role FROM user_profiles WHERE id=@uid LIMIT 1",
+    ), parameters: {'uid': uid});
+    final adminCount = await conn.execute(Sql.named(
+      "SELECT COUNT(*) FROM user_profiles WHERE role IN ('ADMIN','SYSTEM_ADMIN')",
+    ));
+    if (target.isNotEmpty &&
+        (target.first[0]?.toString().toUpperCase() == 'ADMIN' ||
+            target.first[0]?.toString().toUpperCase() == 'SYSTEM_ADMIN') &&
+        int.tryParse(adminCount.first[0].toString()) == 1) {
+      throw TcpStoreException(message: 'Không thể xóa ADMIN cuối cùng.', code: 'BAD_REQUEST');
+    }
+    await conn.runTx((session) async {
+      await session.execute(Sql.named('DELETE FROM user_profiles WHERE id=@uid'), parameters: {'uid': uid});
+      await session.execute(Sql.named('DELETE FROM accounts WHERE uid=@uid'), parameters: {'uid': uid});
+    });
+    return {'status': 'DELETED', 'uid': uid};
   }
 
   List<Map<String, dynamic>> _normalizeRowList(dynamic data) {

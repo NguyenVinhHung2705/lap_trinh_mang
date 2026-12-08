@@ -51,14 +51,47 @@ class AuthRepository {
   }
 
   Stream<UserProfile?> watchProfile(String uid) {
-    return _db
-        .from('user_profiles')
-        .stream(primaryKey: ['id'])
-        .eq('id', uid)
-        .map((rows) {
-          if (rows.isEmpty) return null;
-          return UserProfile.fromMap(uid, rows.first);
-        });
+    return _watchProfileSafely(uid);
+  }
+
+  Stream<UserProfile?> _watchProfileSafely(String uid) async* {
+    // Emit a usable profile immediately. A realtime subscription can otherwise
+    // remain in loading state when the TCP/Supabase channel is unavailable.
+    UserProfile? fallback;
+    final authUser = currentUser;
+    if (authUser != null) {
+      fallback = UserProfile(
+        uid: uid,
+        email: authUser.email ?? '',
+        displayName: authUser.displayName ?? '',
+        photoUrl: authUser.photoURL,
+        phoneNumber: authUser.phoneNumber,
+        emailVerified: authUser.emailVerified,
+      );
+    }
+
+    try {
+      final row = await _db
+          .from('user_profiles')
+          .select()
+          .eq('id', uid)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 5));
+      yield row == null ? fallback : UserProfile.fromMap(uid, row);
+    } catch (_) {
+      yield fallback;
+    }
+
+    try {
+      await for (final rows in _db
+          .from('user_profiles')
+          .stream(primaryKey: ['id'])
+          .eq('id', uid)) {
+        yield rows.isEmpty ? fallback : UserProfile.fromMap(uid, rows.first);
+      }
+    } catch (_) {
+      // The initial profile has already been emitted; keep the screen usable.
+    }
   }
 
   Future<UserCredential> register({
@@ -87,6 +120,7 @@ class AuthRepository {
         'display_name': displayName.trim(),
         'avatar_url': null,
         'email_verified': false,
+        'role': 'USER',
         'created_at': now,
         'updated_at': now,
       });
@@ -130,6 +164,7 @@ class AuthRepository {
               'avatar_url': user.photoURL,
               'phone_number': user.phoneNumber,
               'email_verified': user.emailVerified,
+              'role': 'USER',
               'created_at': now,
               'updated_at': now,
             });

@@ -107,6 +107,17 @@ class _ShoppingModeScreenState extends ConsumerState<ShoppingModeScreen> {
                 totalCount: totalCount,
               ),
               const SizedBox(height: 12),
+              if (boughtCount == totalCount && totalCount > 0) ...[
+                const Text(
+                  'Đã mua đủ 100% các món!',
+                  style: TextStyle(color: AppColors.statusSuccess, fontWeight: FontWeight.w700),
+                ),
+                TextButton(
+                  onPressed: () => _confirmCompleteList(context),
+                  child: const Text('Hoàn tất'),
+                ),
+                const SizedBox(height: 4),
+              ],
               // Search Input
               TextField(
                 onChanged: (q) => setState(() => _searchQuery = q.trim()),
@@ -269,6 +280,25 @@ class _ShoppingModeScreenState extends ConsumerState<ShoppingModeScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmCompleteList(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hoàn tất danh sách mua sắm'),
+        content: const Text('Đánh dấu danh sách này là đã hoàn tất?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hoàn tất')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(shoppingListControllerProvider.notifier).completeList(
+          userId: widget.userId,
+          listId: widget.listId,
+        );
   }
 
   Future<void> _showItemDetailsModal(

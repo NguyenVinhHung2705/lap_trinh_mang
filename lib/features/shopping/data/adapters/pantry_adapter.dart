@@ -1,4 +1,5 @@
 import '../../../../shared/network/server_client.dart';
+import '../../../pantry/data/pantry_repository.dart';
 
 /// Projection of food metadata owned by MOD-01 (`thuc_pham`).
 class PantryFoodInfo {
@@ -194,6 +195,22 @@ class SupabasePantryAdapter implements PantryReader, PantrySyncWriter {
 
   @override
   Future<List<PantryFoodInfo>> getFoods(String userId) async {
+    if (userId.isEmpty ||
+        userId.startsWith('mock_') ||
+        userId.startsWith('guest_') ||
+        userId == 'test_user_id') {
+      return PantryRepository.memoryFoodCatalog.map((data) {
+        return PantryFoodInfo(
+          id: data['id']?.toString() ?? '',
+          name: data['ten']?.toString() ?? 'Thực phẩm',
+          baseUnitId: data['don_vi_co_so']?.toString() ?? '1',
+          categoryName: data['ten_danh_muc']?.toString(),
+          barcode: data['ma_vach']?.toString(),
+          imageUrl: data['hinh_anh']?.toString(),
+        );
+      }).toList();
+    }
+
     // Query global food catalog
     final rows = await _supabase
         .from('thuc_pham_global')

@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_food_life/features/shopping/data/adapters/pantry_adapter.dart';
 import 'package:smart_food_life/features/shopping/data/adapters/recipe_shortage_adapter.dart';
@@ -7,6 +9,9 @@ import 'package:smart_food_life/features/shopping/data/models/shopping_list.dart
 import 'package:smart_food_life/features/shopping/data/shopping_repository.dart';
 import 'package:smart_food_life/features/shopping/domain/shopping_service.dart';
 import 'package:smart_food_life/features/shopping/domain/shopping_sync_service.dart';
+import 'package:smart_food_life/features/shopping/presentation/providers/shopping_providers.dart';
+import 'package:smart_food_life/features/shopping/presentation/screens/shopping_mode_screen.dart';
+import 'package:smart_food_life/features/shopping/presentation/screens/shopping_screen.dart';
 
 /// In-memory mock for [PantryReader].
 class MockPantryReader implements PantryReader {
@@ -835,6 +840,342 @@ void main() {
 
       expect(emittedCounts.last, initialCount + 1);
       await sub.cancel();
+    });
+
+    test('ShoppingList.fromMap safely deserializes COMPLETED row even if ngay_hoan_tat is null', () {
+      final list = ShoppingList.fromMap({
+        'user_id': 'uid_abc',
+        'ten': 'Chuyến đi chợ đã xong',
+        'trang_thai': 'COMPLETED',
+        'created_at': '2026-12-01T08:00:00.000Z',
+        'updated_at': '2026-12-01T10:00:00.000Z',
+        'so_luong_muc': 2,
+        'so_luong_da_mua_count': 2,
+        'so_luong_da_dong_bo_count': 2,
+      }, id: 'list-completed-no-date');
+
+      expect(list.isCompleted, isTrue);
+      expect(list.completedAt, isNotNull);
+      expect(list.progressPercent, 100);
+    });
+
+    test('ShoppingService.completeList marks 100%-bought list COMPLETED without auto-syncing pantry', () async {
+      final list = await service.createList(
+        userId: 'user_A',
+        name: 'Đi chợ chiều',
+      );
+      final item = await service.addItemManual(
+        userId: 'user_A',
+        listId: list.id,
+        foodId: 'food_apple',
+        foodName: 'Táo',
+        unitId: 'kg',
+        unitName: 'kg',
+        plannedQuantity: 1.0,
+      );
+      await service.toggleItemBought(
+        userId: 'user_A',
+        listId: list.id,
+        itemId: item.id,
+        isBought: true,
+      );
+
+      final completed = await service.completeList(
+        userId: 'user_A',
+        listId: list.id,
+      );
+
+      expect(completed.isCompleted, isTrue);
+      expect(completed.completedAt, isNotNull);
+      expect(completed.boughtItems, 1);
+      expect(completed.syncedItems, 0);
+
+      final items = await repo.getItems(userId: 'user_A', listId: list.id);
+      expect(items.single.isSynced, isFalse);
+    });
+
+    test('Local/Mock ShoppingRepository auto-completes list when removing last unsynced item leaves 100% synced', () async {
+      final localRepo = ShoppingRepository();
+      const mockUid = 'mock_auto_complete_user';
+      final list = await localRepo.createShoppingList(
+        userId: mockUid,
+        name: 'Danh sách đồng bộ 1 phần rồi xóa món còn lại',
+      );
+
+      final item1 = await localRepo.addItem(
+        userId: mockUid,
+        listId: list.id,
+        item: ShoppingItem(
+          id: 'it_1',
+          listId: list.id,
+          foodId: 'f1',
+          foodName: 'Cà chua',
+          unitId: 'kg',
+          unitName: 'kg',
+          plannedQuantity: 1,
+          actualQuantity: 1,
+          isBought: true,
+          isSynced: false,
+        ),
+      );
+      final item2 = await localRepo.addItem(
+        userId: mockUid,
+        listId: list.id,
+        item: ShoppingItem(
+          id: 'it_2',
+          listId: list.id,
+          foodId: 'f2',
+          foodName: 'Hành lá',
+          unitId: 'kg',
+          unitName: 'kg',
+          plannedQuantity: 0.2,
+        ),
+      );
+
+      await localRepo.updateItem(
+        userId: mockUid,
+        listId: list.id,
+        item: item1.copyWith(isSynced: true, syncedAt: DateTime.now()),
+      );
+
+      var current = await localRepo.getShoppingList(userId: mockUid, listId: list.id);
+      expect(current!.isOpen, isTrue);
+
+      await localRepo.removeItem(
+        userId: mockUid,
+        listId: list.id,
+        itemId: item2.id,
+      );
+
+      current = await localRepo.getShoppingList(userId: mockUid, listId: list.id);
+      expect(current!.isCompleted, isTrue);
+      expect(current.progressPercent, 100);
+      expect(current.syncedItems, 1);
+    });
+
+    test('ShoppingSyncService.completeAndSyncAtomic completes list when all items already synced or forced', () async {
+      final list = await service.createList(
+        userId: 'mock_sync_complete',
+        name: 'Đồng bộ đủ',
+      );
+      await repo.addItem(
+        userId: 'mock_sync_complete',
+        listId: list.id,
+        item: ShoppingItem(
+          id: 'synced_1',
+          listId: list.id,
+          foodId: 'f1',
+          foodName: 'Gạo ST25',
+          unitId: 'kg',
+          unitName: 'kg',
+          plannedQuantity: 2,
+          actualQuantity: 2,
+          isBought: true,
+          isSynced: true,
+        ),
+      );
+
+      final syncService = ShoppingSyncService(shoppingRepository: repo);
+      final result = await syncService.completeAndSyncAtomic(
+        userId: 'mock_sync_complete',
+        listId: list.id,
+      );
+
+      expect(result.isListCompleted, isTrue);
+      final savedList = await repo.getShoppingList(
+        userId: 'mock_sync_complete',
+        listId: list.id,
+      );
+      expect(savedList!.isCompleted, isTrue);
+    });
+  });
+
+  group('3. Shopping UI Completion Transition (Widget Tests)', () {
+    testWidgets('Reaching 100% bought lets user transition list to Đã hoàn tất in UI', (tester) async {
+      final localRepo = ShoppingRepository();
+      const mockUid = 'mock_widget_user';
+      final createdList = await localRepo.createShoppingList(
+        userId: mockUid,
+        name: 'Đi chợ sáng nay',
+      );
+      await localRepo.addItem(
+        userId: mockUid,
+        listId: createdList.id,
+        item: ShoppingItem(
+          id: 'w_item_1',
+          listId: createdList.id,
+          foodId: 'f_beef',
+          foodName: 'Thịt bò',
+          unitId: 'kg',
+          unitName: 'kg',
+          plannedQuantity: 1,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            shoppingRepositoryProvider.overrideWithValue(localRepo),
+          ],
+          child: const MaterialApp(
+            home: ShoppingScreen(userId: mockUid),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // List is initially OPEN
+      expect(find.text('Đi chợ sáng nay'), findsOneWidget);
+      expect(find.text('Đang mở'), findsWidgets);
+
+      // Navigate into detail screen
+      await tester.tap(find.text('Đi chợ sáng nay'));
+      await tester.pumpAndSettle();
+
+      // Check the only item to reach 100%
+      await tester.tap(find.byType(Checkbox).first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tiến độ mua: 1/1 món (100%)'), findsOneWidget);
+      expect(find.text('Đã mua đủ 100% (1/1 món)!'), findsOneWidget);
+      expect(find.text('Hoàn tất ngay'), findsOneWidget);
+
+      // Complete list from 100% banner
+      await tester.tap(find.text('Hoàn tất ngay'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hoàn tất danh sách mua sắm'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Hoàn tất'));
+      await tester.pumpAndSettle();
+
+      // Detail screen immediately reflects completed read-only state
+      expect(find.text('Danh sách đã hoàn tất (Chỉ xem)'), findsOneWidget);
+
+      // Navigate back to ShoppingScreen and verify Đã hoàn tất badge & tab
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Đã hoàn tất'), findsWidgets);
+      await tester.tap(find.widgetWithText(Tab, 'Đã hoàn tất'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Đi chợ sáng nay'), findsOneWidget);
+    });
+
+    testWidgets('ShoppingScreen 100% card completes directly into Đã hoàn tất tab', (tester) async {
+      final localRepo = ShoppingRepository();
+      const mockUid = 'mock_widget_card_user';
+      final createdList = await localRepo.createShoppingList(
+        userId: mockUid,
+        name: 'Mua đồ tối nay',
+      );
+      final item = await localRepo.addItem(
+        userId: mockUid,
+        listId: createdList.id,
+        item: ShoppingItem(
+          id: 'wc_item_1',
+          listId: createdList.id,
+          foodId: 'f_egg',
+          foodName: 'Trứng gà',
+          unitId: 'piece',
+          unitName: 'quả',
+          plannedQuantity: 10,
+        ),
+      );
+      await localRepo.setItemBoughtStatus(
+        userId: mockUid,
+        listId: createdList.id,
+        itemId: item.id,
+        isBought: true,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            shoppingRepositoryProvider.overrideWithValue(localRepo),
+          ],
+          child: const MaterialApp(
+            home: ShoppingScreen(userId: mockUid),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Card shows 100% and inline Hoàn tất action
+      expect(find.text('Tiến độ mua: 1/1 món (100%)'), findsOneWidget);
+      expect(find.text('Chờ hoàn tất'), findsOneWidget);
+      expect(find.text('Đã mua đủ 100%'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(TextButton, 'Hoàn tất'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hoàn tất danh sách mua sắm'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Hoàn tất'));
+      await tester.pumpAndSettle();
+
+      // Switch to Đã hoàn tất tab and verify it moved
+      await tester.tap(find.widgetWithText(Tab, 'Đã hoàn tất'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Mua đồ tối nay'), findsOneWidget);
+      expect(find.text('Đã hoàn tất'), findsWidgets);
+    });
+
+    testWidgets('ShoppingModeScreen shows 100% banner and completes list to read-only state', (tester) async {
+      final localRepo = ShoppingRepository();
+      const mockUid = 'mock_mode_widget_user';
+      final createdList = await localRepo.createShoppingList(
+        userId: mockUid,
+        name: 'Đi siêu thị cuối tuần',
+      );
+      await localRepo.addItem(
+        userId: mockUid,
+        listId: createdList.id,
+        item: ShoppingItem(
+          id: 'm_item_1',
+          listId: createdList.id,
+          foodId: 'f_milk',
+          foodName: 'Sữa tươi',
+          unitId: 'l',
+          unitName: 'L',
+          plannedQuantity: 2,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            shoppingRepositoryProvider.overrideWithValue(localRepo),
+          ],
+          child: MaterialApp(
+            home: ShoppingModeScreen(
+              userId: mockUid,
+              listId: createdList.id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap item checkbox in ShoppingModeTile
+      await tester.tap(find.byIcon(Icons.check_box_outline_blank));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tiến độ mua: 1/1 món (100%)'), findsOneWidget);
+      expect(find.text('Đã mua đủ 100% các món!'), findsOneWidget);
+
+      // Complete from the 100% banner
+      await tester.tap(find.widgetWithText(TextButton, 'Hoàn tất'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Hoàn tất'));
+      await tester.pumpAndSettle();
+
+      final updated = await localRepo.getShoppingList(
+        userId: mockUid,
+        listId: createdList.id,
+      );
+      expect(updated!.isCompleted, isTrue);
     });
   });
 }

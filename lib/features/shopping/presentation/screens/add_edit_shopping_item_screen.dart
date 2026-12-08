@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/theme/app_colors.dart';
+import '../../data/adapters/pantry_adapter.dart';
 import '../../data/models/shopping_item.dart';
 import '../providers/shopping_providers.dart';
 
@@ -37,6 +38,9 @@ class _AddEditShoppingItemScreenState
   String? _selectedUnitName;
   String? _selectedCategoryId;
   String? _selectedCategoryName;
+  bool _isOtherFood = false;
+  String _otherFoodName = '';
+  String? _selectedFoodCategory;
   bool _isSubmitting = false;
 
   bool get _isEditing => widget.editingItem != null;
@@ -57,6 +61,9 @@ class _AddEditShoppingItemScreenState
     _selectedUnitName = item?.unitName ?? 'kg';
     _selectedCategoryId = item?.categoryId;
     _selectedCategoryName = item?.categoryName;
+    _isOtherFood = item != null;
+    _otherFoodName = item?.foodName ?? '';
+    _selectedFoodCategory = item?.categoryName;
   }
 
   @override
@@ -94,10 +101,10 @@ class _AddEditShoppingItemScreenState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Fast food catalog picker
+              // Food catalog picker
               if (!_isEditing) ...[
                 const Text(
-                  'Chọn nhanh từ kho thực phẩm:',
+                  'Chọn thực phẩm:',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -106,78 +113,35 @@ class _AddEditShoppingItemScreenState
                 ),
                 const SizedBox(height: 8),
                 foodsAsync.when(
-                  data: (foods) {
-                    if (foods.isEmpty) return const SizedBox.shrink();
-                    return SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: foods.take(8).map((food) {
-                          final isChosen = _selectedFoodId == food.id;
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ActionChip(
-                              label: Text(food.name),
-                              backgroundColor: isChosen
-                                  ? AppColors.primary
-                                  : AppColors.surface,
-                              labelStyle: TextStyle(
-                                color: isChosen
-                                    ? Colors.white
-                                    : AppColors.textPrimary,
-                                fontWeight: isChosen
-                                    ? FontWeight.bold
-                                    : FontWeight.normal,
-                                fontSize: 13,
-                              ),
-                              onPressed: () {
-                                setState(() {
-                                  _selectedFoodId = food.id;
-                                  _selectedCatalogFoodName = food.name;
-                                  _foodNameController.text = food.name;
-                                  _selectedCategoryId = food.categoryId;
-                                  _selectedCategoryName = food.categoryName;
-                                });
-                              },
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    );
-                  },
+                  data: _buildFoodCatalogPicker,
                   loading: () => const LinearProgressIndicator(),
-                  error: (_, __) => const SizedBox.shrink(),
+                  error: (_, __) => _otherFoodOnlyPicker(),
                 ),
                 const SizedBox(height: 16),
               ],
 
               // Food Name Input
-              TextFormField(
-                controller: _foodNameController,
-                decoration: InputDecoration(
-                  labelText: 'Tên thực phẩm *',
-                  hintText: 'Ví dụ: Thịt bò, Cà chua, Sữa tươi...',
-                  border: OutlineInputBorder(
-                    borderRadius:
-                        BorderRadius.circular(AppColors.radiusInput),
+              if (_isEditing || _isOtherFood)
+                TextFormField(
+                  controller: _foodNameController,
+                  autofocus: _isOtherFood,
+                  decoration: InputDecoration(
+                    labelText: 'Tên thực phẩm *',
+                    hintText: 'Ví dụ: Thịt bò, Cà chua, Sữa tươi...',
+                    border: OutlineInputBorder(
+                      borderRadius:
+                          BorderRadius.circular(AppColors.radiusInput),
+                    ),
+                    filled: true,
+                    fillColor: AppColors.surface,
                   ),
-                  filled: true,
-                  fillColor: AppColors.surface,
+                  validator: (val) {
+                    if (val == null || val.trim().isEmpty) {
+                      return 'Vui lòng nhập tên thực phẩm';
+                    }
+                    return null;
+                  },
                 ),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Vui lòng nhập tên thực phẩm';
-                  }
-                  return null;
-                },
-                onChanged: (val) {
-                  // Reset catalog foodId if user manually changes the name (SHP-BUG-002)
-                  if (_selectedCatalogFoodName != null &&
-                      val.trim() != _selectedCatalogFoodName) {
-                    _selectedFoodId = null;
-                    _selectedCatalogFoodName = null;
-                  }
-                },
-              ),
               const SizedBox(height: 16),
 
               // Quantity & Unit Row
@@ -319,12 +283,212 @@ class _AddEditShoppingItemScreenState
     );
   }
 
+  Widget _buildFoodCatalogPicker(List<PantryFoodInfo> foods) {
+    final categories = <String>{
+      for (final food in foods) _foodCategory(food),
+    }..removeWhere((category) => category.trim().isEmpty);
+
+    if (_selectedFoodCategory == null) {
+      return _buildPickerCard(
+        children: categories.isEmpty
+            ? [
+                ListTile(
+                  leading: const Icon(Icons.category_outlined),
+                  title: const Text('Chưa có danh mục thực phẩm'),
+                  subtitle: const Text('Chọn Khác để nhập thủ công'),
+                  onTap: _chooseOtherFood,
+                ),
+              ]
+            : categories
+                .map(
+                  (category) => ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.category_outlined,
+                        color: AppColors.primary),
+                    title: Text(category),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => setState(
+                        () => _selectedFoodCategory = category),
+                  ),
+                )
+                .toList(),
+      );
+    }
+
+    final categoryFoods = foods
+        .where((food) => _foodCategory(food) == _selectedFoodCategory)
+        .toList();
+
+    return Column(
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(() {
+              _selectedFoodCategory = null;
+              _selectedFoodId = null;
+              _selectedCatalogFoodName = null;
+            }),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: Text('Đổi danh mục ($_selectedFoodCategory)'),
+          ),
+        ),
+        _buildPickerCard(
+          children: [
+            ...categoryFoods.map((food) {
+              final isChosen = !_isOtherFood && _selectedFoodId == food.id;
+              return ListTile(
+                dense: true,
+                leading: Icon(
+                  isChosen
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  color: isChosen
+                      ? AppColors.primary
+                      : AppColors.textSecondary,
+                ),
+                title: Text(food.name),
+                selected: isChosen,
+                selectedTileColor: AppColors.primaryTint,
+                onTap: () {
+                  setState(() {
+                    if (_isOtherFood) {
+                      _otherFoodName = _foodNameController.text.trim();
+                    }
+                    _isOtherFood = false;
+                    _selectedFoodId = food.id;
+                    _selectedCatalogFoodName = food.name;
+                    _selectedCategoryId = food.categoryId;
+                    _selectedCategoryName =
+                        food.categoryName ?? _selectedFoodCategory;
+                  });
+                },
+              );
+            }),
+            ListTile(
+              dense: true,
+              leading: Icon(
+                _isOtherFood
+                    ? Icons.radio_button_checked
+                    : Icons.add_circle_outline,
+                color: _isOtherFood
+                    ? AppColors.primary
+                    : AppColors.primaryDark,
+              ),
+              title: const Text('Khác',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: const Text('Nhập tên thực phẩm thủ công'),
+              selected: _isOtherFood,
+              selectedTileColor: AppColors.primaryTint,
+              onTap: _chooseOtherFood,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPickerCard({required List<Widget> children}) {
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        side: const BorderSide(color: AppColors.border),
+        borderRadius: BorderRadius.circular(AppColors.radiusInput),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 280),
+        child: ListView(shrinkWrap: true, children: children),
+      ),
+    );
+  }
+
+  String _foodCategory(PantryFoodInfo food) {
+    final category = food.categoryName?.trim();
+    return category == null || category.isEmpty ? 'Chưa phân loại' : category;
+  }
+
+  Widget _otherFoodOnlyPicker() {
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: AppColors.surface,
+      child: ListTile(
+        leading: const Icon(Icons.add_circle_outline, color: AppColors.primary),
+        title: const Text('Khác'),
+        subtitle: const Text('Nhập tên thực phẩm thủ công'),
+        onTap: _chooseOtherFood,
+      ),
+    );
+  }
+
+  Future<void> _chooseOtherFood() async {
+    // Keep the temporary dialog value as a plain string. Disposing a local
+    // TextEditingController immediately after showDialog returns can race
+    // with the dialog route teardown on Android.
+    var enteredName = _isOtherFood ? _foodNameController.text : _otherFoodName;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Nhập tên thực phẩm'),
+        content: TextField(
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Tên thực phẩm *',
+            hintText: 'Ví dụ: Nấm kim châm',
+          ),
+          onChanged: (value) => enteredName = value,
+          onSubmitted: (value) =>
+              Navigator.of(dialogContext).pop(value.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final value = enteredName.trim();
+              if (value.isNotEmpty) {
+                Navigator.of(dialogContext).pop(value);
+              }
+            },
+            child: const Text('Xác nhận'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || name == null || name.trim().isEmpty) return;
+    setState(() {
+      _isOtherFood = true;
+      _selectedFoodId = null;
+      _selectedCatalogFoodName = null;
+      _selectedCategoryId = null;
+      _selectedCategoryName = null;
+      _otherFoodName = name.trim();
+      _foodNameController.text = name.trim();
+    });
+  }
+
   Future<void> _handleSubmit() async {
     if (_isSubmitting || !_formKey.currentState!.validate()) return;
 
+    if (!_isEditing && !_isOtherFood &&
+        (_selectedFoodId == null || _selectedFoodId!.isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vui lòng chọn một thực phẩm hoặc chọn Khác.')),
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
 
-    final foodName = _foodNameController.text.trim();
+    final foodName = _isOtherFood
+        ? _foodNameController.text.trim()
+        : (_selectedCatalogFoodName ?? '').trim();
     final quantity = double.parse(_quantityController.text.trim());
     final note = _noteController.text.trim();
     final foodId = (_selectedFoodId != null && _selectedFoodId!.isNotEmpty)

@@ -31,7 +31,11 @@ class _LowStockSuggestionsScreenState
   @override
   void initState() {
     super.initState();
-    _loadSuggestions();
+    // The notifier changes provider state. Defer the first load until after
+    // this route has completed its initial build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadSuggestions();
+    });
   }
 
   Future<void> _loadSuggestions() async {

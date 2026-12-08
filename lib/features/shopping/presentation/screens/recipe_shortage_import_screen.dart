@@ -41,7 +41,9 @@ class _RecipeShortageImportScreenState
     _servingsController = TextEditingController(text: '4');
 
     if (widget.initialRecipeId != null) {
-      _loadShortages();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadShortages();
+      });
     }
   }
 

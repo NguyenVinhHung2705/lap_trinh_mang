@@ -12,6 +12,7 @@ class _ConnectedTcpClient {
   final int remotePort;
   final Set<String> subscribedTables = <String>{};
   bool wantsServerLogBroadcast = false;
+  String? authenticatedUid;
 
   _ConnectedTcpClient({
     required this.id,
@@ -309,8 +310,18 @@ class SmartFoodTcpServer {
 
     final sw = Stopwatch()..start();
     try {
+      payload['_clientIp'] = client.remoteIp;
+      payload['_authUid'] = client.authenticatedUid;
       final data = await store.execute(payload);
       sw.stop();
+
+      if (op == 'AUTH_SIGN_IN' || op == 'AUTH_REGISTER') {
+        if (data is Map && data['uid'] != null) {
+          client.authenticatedUid = data['uid'].toString();
+        }
+      } else if (op == 'RPC' && payload['rpc']?.toString() == 'presence_offline') {
+        client.authenticatedUid = null;
+      }
 
       final responseJson = jsonEncode({
         'command': command,
