@@ -137,6 +137,7 @@ class ShoppingList {
       throw FormatException('Missing required fields in ShoppingList map for id=$id');
     }
 
+    final parsedCompletedAt = _parseDateTime(map['ngay_hoan_tat']);
     return ShoppingList(
       id: id,
       userId: rawUserId,
@@ -144,7 +145,12 @@ class ShoppingList {
       createdAt:
           _parseDateTime(map['created_at'] ?? map['ngay_tao']) ?? DateTime.now(),
       status: ShoppingListStatus.fromValue(rawStatus),
-      completedAt: _parseDateTime(map['ngay_hoan_tat']),
+      // Older rows may have COMPLETED status but no completion timestamp.
+      // Keep them readable and repair the invariant at the model boundary.
+      completedAt: parsedCompletedAt ??
+          (ShoppingListStatus.fromValue(rawStatus) == ShoppingListStatus.completed
+              ? (_parseDateTime(map['updated_at']) ?? DateTime.now())
+              : null),
       note: map['ghi_chu'] as String?,
       totalItems: (map['so_luong_muc'] as num?)?.toInt() ?? 0,
       boughtItems: (map['so_luong_da_mua_count'] as num?)?.toInt() ?? 0,

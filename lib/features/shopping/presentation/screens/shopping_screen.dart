@@ -32,6 +32,9 @@ class ShoppingScreen extends ConsumerStatefulWidget {
 class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  final TextEditingController _searchController = TextEditingController();
+  DateTime? _selectedDate;
+  String _nameQuery = '';
 
   String get _currentUserId =>
       widget.userId ?? ref.read(currentUserIdProvider);
@@ -60,6 +63,7 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
   @override
   void dispose() {
     _tabController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -144,21 +148,135 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
   }
 
   Widget _buildBody(BuildContext context, List<ShoppingList> lists) {
-    return TabBarView(
-      controller: _tabController,
+    final visibleLists = lists.where(_matchesFilters).toList();
+    return Column(
       children: [
-        _buildListTab(context, lists),
-        _buildListTab(
-          context,
-          lists.where((l) => l.isOpen).toList(),
-          emptyMessage: 'Chưa có chuyến mua sắm nào đang mở.',
-        ),
-        _buildListTab(
-          context,
-          lists.where((l) => l.isCompleted).toList(),
-          emptyMessage: 'Chưa có chuyến mua sắm nào đã hoàn tất.',
+        _buildFilterBar(lists),
+        Expanded(
+          child: TabBarView(
+            controller: _tabController,
+            children: [
+              _buildListTab(context, visibleLists),
+              _buildListTab(
+                context,
+                visibleLists.where((l) => l.isOpen).toList(),
+                emptyMessage: 'Chưa có chuyến mua sắm nào đang mở.',
+              ),
+              _buildListTab(
+                context,
+                visibleLists.where((l) => l.isCompleted).toList(),
+                emptyMessage: 'Chưa có chuyến mua sắm nào đã hoàn tất.',
+              ),
+            ],
+          ),
         ),
       ],
+    );
+  }
+
+  bool _matchesFilters(ShoppingList list) {
+    final query = _nameQuery.trim().toLowerCase();
+    if (query.isNotEmpty && !list.name.toLowerCase().contains(query)) {
+      return false;
+    }
+    final selectedDate = _selectedDate;
+    if (selectedDate == null) return true;
+    final created = list.createdAt.toLocal();
+    return created.year == selectedDate.year &&
+        created.month == selectedDate.month &&
+        created.day == selectedDate.day;
+  }
+
+  Widget _buildFilterBar(List<ShoppingList> lists) {
+    final availableDates = <DateTime>[];
+    for (final list in lists) {
+      final date = list.createdAt.toLocal();
+      final day = DateTime(date.year, date.month, date.day);
+      if (!availableDates.any((item) => item == day)) {
+        availableDates.add(day);
+      }
+    }
+    availableDates.sort((a, b) => a.compareTo(b));
+
+    String formatDate(DateTime date) =>
+        '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+    final selectedDateValue = _selectedDate != null &&
+            availableDates.any((date) => date == _selectedDate)
+        ? formatDate(_selectedDate!)
+        : 'ALL';
+
+    return Material(
+      color: AppColors.surface,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                controller: _searchController,
+                onChanged: (value) => setState(() => _nameQuery = value),
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Tìm theo tên danh sách',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _nameQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Xóa tìm kiếm',
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _nameQuery = '');
+                          },
+                          icon: const Icon(Icons.clear),
+                        ),
+                  isDense: true,
+                ),
+                  ),
+                ),
+              ],
+            ),
+            if (availableDates.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                value: selectedDateValue,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: 'Lọc theo ngày',
+                  prefixIcon: const Icon(Icons.calendar_today_outlined),
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppColors.radiusInput),
+                  ),
+                ),
+                items: [
+                  const DropdownMenuItem<String>(
+                    value: 'ALL',
+                    child: Text('Tất cả ngày'),
+                  ),
+                  ...availableDates.map(
+                    (date) => DropdownMenuItem<String>(
+                      value: formatDate(date),
+                      child: Text(formatDate(date)),
+                    ),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value == null || value == 'ALL') {
+                    setState(() => _selectedDate = null);
+                    return;
+                  }
+                  final selected = availableDates.firstWhere(
+                    (date) => formatDate(date) == value,
+                  );
+                  setState(() => _selectedDate = selected);
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -249,9 +367,31 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
           },
           onRename: () => _showRenameDialog(context, list),
           onDelete: () => _showDeleteConfirmDialog(context, list),
+          onComplete: list.progressPercent >= 100
+              ? () => _confirmCompleteList(context, list)
+              : null,
         );
       },
     );
+  }
+
+  Future<void> _confirmCompleteList(BuildContext context, ShoppingList list) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hoàn tất danh sách mua sắm'),
+        content: const Text('Đánh dấu danh sách này là đã hoàn tất?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hoàn tất')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(shoppingListControllerProvider.notifier).completeList(
+          userId: _currentUserId,
+          listId: list.id,
+        );
   }
 
   Future<void> _showCreateListDialog(BuildContext context) async {
@@ -467,4 +607,3 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen>
     );
   }
 }
-

@@ -7,6 +7,7 @@ class UserProfile {
     this.photoUrl,
     this.phoneNumber,
     this.emailVerified = false,
+    this.role = 'USER',
     this.createdAt,
   });
 
@@ -16,7 +17,12 @@ class UserProfile {
   final String? photoUrl;
   final String? phoneNumber;
   final bool emailVerified;
+  final String role;
   final DateTime? createdAt;
+
+  bool get isSystemAdmin =>
+      role.trim().toUpperCase() == 'SYSTEM_ADMIN' ||
+      role.trim().toUpperCase() == 'ADMIN';
 
   factory UserProfile.fromMap(String uid, Map<String, dynamic> data) {
     final createdAtValue = data['created_at'];
@@ -34,6 +40,7 @@ class UserProfile {
       photoUrl: data['avatar_url'] as String?,
       phoneNumber: data['phone_number'] as String?,
       emailVerified: data['email_verified'] as bool? ?? false,
+      role: (data['role'] as String?) ?? 'USER',
       createdAt: parsedCreatedAt,
     );
   }

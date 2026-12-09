@@ -153,11 +153,24 @@ class ShoppingSyncService {
       final readyItems = items.where((it) => it.isReadyForSync).toList();
       if (readyItems.isEmpty) {
         final alreadySynced = items.where((it) => it.isSynced).toList();
+        final shouldComplete = items.isNotEmpty && alreadySynced.length == items.length;
+        if (shouldComplete && !currentList.isCompleted) {
+          await _repository.updateShoppingList(
+            userId: userId,
+            list: currentList.copyWith(
+              status: ShoppingListStatus.completed,
+              completedAt: DateTime.now(),
+              totalItems: items.length,
+              boughtItems: items.length,
+              syncedItems: items.length,
+            ),
+          );
+        }
         return ShoppingSyncResult(
           listId: listId,
           syncedCount: 0,
           retainedCount: items.where((it) => !it.isSynced).length,
-          isListCompleted: currentList.isCompleted,
+          isListCompleted: currentList.isCompleted || shouldComplete,
           syncedItems: alreadySynced,
           message: 'Tất cả các mục đủ điều kiện đã được đồng bộ trước đó (chống lặp).',
         );

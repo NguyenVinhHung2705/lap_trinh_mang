@@ -64,6 +64,42 @@ class ShoppingService {
     return _repository.deleteShoppingList(userId: userId, listId: listId);
   }
 
+  /// Marks a shopping list as [ShoppingListStatus.completed] without auto-syncing
+  /// remaining items to the pantry (preserves `TC-M02-04`).
+  Future<ShoppingList> completeList({
+    required String userId,
+    required String listId,
+  }) async {
+    final list = await _repository.getShoppingList(userId: userId, listId: listId);
+    if (list == null) throw const ShoppingNotFoundException();
+    if (list.isCompleted) return list;
+    if (list.isCancelled) {
+      throw const ShoppingException('Không thể hoàn tất danh sách đã hủy.');
+    }
+
+    final items = await _repository.getItems(userId: userId, listId: listId);
+    if (items.isEmpty) {
+      throw const ShoppingException(
+        'Danh sách mua đang trống, hãy thêm thực phẩm trước khi hoàn tất.',
+      );
+    }
+
+    final boughtCount = items
+        .where((it) => it.isBought || it.isSynced || it.actualQuantity > 0)
+        .length;
+    final syncedCount = items.where((it) => it.isSynced).length;
+
+    final updated = list.copyWith(
+      status: ShoppingListStatus.completed,
+      completedAt: list.completedAt ?? DateTime.now(),
+      totalItems: items.length,
+      boughtItems: boughtCount,
+      syncedItems: syncedCount,
+    );
+
+    return _repository.updateShoppingList(userId: userId, list: updated);
+  }
+
   // ---------------------------------------------------------------------------
   // MOD-02-02: THÊM THỦ CÔNG MỤC CẦN MUA (FR-10)
   // ---------------------------------------------------------------------------

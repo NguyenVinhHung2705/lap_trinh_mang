@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:smart_food_life_server/postgres_data_store.dart';
 import 'package:smart_food_life_server/tcp_data_store.dart';
 
 class _ConnectedTcpClient {
@@ -11,6 +12,7 @@ class _ConnectedTcpClient {
   final int remotePort;
   final Set<String> subscribedTables = <String>{};
   bool wantsServerLogBroadcast = false;
+  String? authenticatedUid;
 
   _ConnectedTcpClient({
     required this.id,
@@ -29,10 +31,47 @@ class _ConnectedTcpClient {
 }
 
 /// Server TCP Socket thuần (`dart:io` ServerSocket + Socket) cho mô hình Client–Server Standalone.
-/// Tuyệt đối KHÔNG sử dụng HTTP, HTTPS, WebSocket hay REST API.
+/// Kết nối trực tiếp tới PostgreSQL qua giao thức TCP nhị phân (port 5432) — 0% HTTP/HTTPS/REST API.
 class SmartFoodTcpServer {
-  final TcpDataStore store;
+  final ServerDataStore store;
   final int port;
+  final bool managed;
+  ServerSocket? _listener;
+  bool _stopping = false;
+  final Set<Future<void>> _pending = {};
+  final Completer<void> _closed = Completer<void>();
+
+  void _event(String type) {
+    if (managed) {
+      stdout.writeln('@manager ${jsonEncode({'type': type, 'clients': _clients.length, 'commands': _totalCommands, 'pending': _pending.length})}');
+    }
+  }
+
+  Future<void> shutdown() async {
+    if (_stopping) return;
+    _stopping = true;
+    _event('stopping');
+    await _listener?.close();
+    await Future.wait(_pending.toList());
+    for (final client in _clients.values.toList()) {
+      client.socket.destroy();
+    }
+    _clients.clear();
+    await store.close();
+    _event('stopped');
+    if (!_closed.isCompleted) _closed.complete();
+  }
+
+  void _dispatch(_ConnectedTcpClient client, String line) {
+    if (_stopping) return;
+    late Future<void> task;
+    task = _onPacketReceived(client, line).whenComplete(() {
+      _pending.remove(task);
+      _event('stats');
+    });
+    _pending.add(task);
+    unawaited(task);
+  }
   final List<String> _logHistory = <String>[];
   final Map<int, _ConnectedTcpClient> _clients = <int, _ConnectedTcpClient>{};
 
@@ -43,6 +82,7 @@ class SmartFoodTcpServer {
   SmartFoodTcpServer({
     required this.store,
     required this.port,
+    this.managed = false,
   });
 
   void _log(String line) {
@@ -84,6 +124,11 @@ class SmartFoodTcpServer {
 
   Future<void> start() async {
     final serverSocket = await ServerSocket.bind(InternetAddress.anyIPv4, port);
+    _listener = serverSocket;
+    if (_stopping) {
+      await serverSocket.close();
+      return;
+    }
     final localIps = await _discoverLocalIpv4();
 
     _log('==================================================================');
@@ -92,9 +137,10 @@ class SmartFoodTcpServer {
     _log('[SERVER] Android Emulator IP  : 10.0.2.2:$port (Localhost: 127.0.0.1:$port)');
     _log('[SERVER] Socket lang nghe tai : ${serverSocket.address.address}:${serverSocket.port}');
     _log('[SERVER] Giao thuc truyen nhan: TCP Raw Socket (Goi tin chuoi UTF-8)');
-    _log('[SERVER] Kho du lieu Server   : ${store.storagePath}');
+    _log('[SERVER] Co so du lieu        : ${store.description}');
     _log('==================================================================');
 
+    _event('ready');
     await for (final socket in serverSocket) {
       unawaited(_handleClientConnection(socket, localIps.first));
     }
@@ -114,6 +160,9 @@ class SmartFoodTcpServer {
       remotePort: remotePort,
     );
     _clients[clientId] = client;
+    _event('stats');
+    // Chan loi Write failed tren socket.done lam sap Server khi Client ngat ket noi dot ngot.
+    unawaited(socket.done.catchError((Object _) {}));
 
     _log(
       '[SERVER] Tiep nhan ket noi Socket Client #$clientId tu ${client.endpoint} | Tong Client: ${_clients.length}',
@@ -132,15 +181,19 @@ class SmartFoodTcpServer {
         .bind(socket)
         .transform(const LineSplitter())
         .listen(
-          (line) => _onPacketReceived(client, line),
+          (line) => _dispatch(client, line),
           onDone: () {
+            socket.destroy();
             _clients.remove(clientId);
+            _event('stats');
             _log(
               '[SERVER] Client #$clientId (${client.endpoint}) dong ket noi Socket | Con lai: ${_clients.length}',
             );
           },
           onError: (Object err) {
+            socket.destroy();
             _clients.remove(clientId);
+            _event('stats');
             _log(
               '[SERVER] Client #$clientId (${client.endpoint}) loi Socket: $err',
             );
@@ -148,7 +201,10 @@ class SmartFoodTcpServer {
         );
   }
 
-  void _onPacketReceived(_ConnectedTcpClient client, String rawLine) {
+  Future<void> _onPacketReceived(
+    _ConnectedTcpClient client,
+    String rawLine,
+  ) async {
     final trimmed = rawLine.trim();
     if (trimmed.isEmpty) return;
 
@@ -156,7 +212,7 @@ class SmartFoodTcpServer {
     final firstPipe = trimmed.indexOf('|');
     if (firstPipe <= 0) {
       _log(
-        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Goi tin khong hop le: $trimmed',
+        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Goi tin khong hop le',
       );
       return;
     }
@@ -165,7 +221,7 @@ class SmartFoodTcpServer {
         secondPipe > 0 ? trimmed.indexOf('|', secondPipe + 1) : -1;
     if (secondPipe < 0 || thirdPipe < 0) {
       _log(
-        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Sai cu phap khung goi tin: $trimmed',
+        '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] Sai cu phap khung goi tin',
       );
       return;
     }
@@ -229,22 +285,22 @@ class SmartFoodTcpServer {
       return;
     }
 
-    _processCommand(client, requestId, command, payload, trimmed);
+    await _processCommand(client, requestId, command, payload, trimmed);
   }
 
-  void _processCommand(
+  Future<void> _processCommand(
     _ConnectedTcpClient client,
     String requestId,
     String command,
     Map<String, dynamic> payload,
     String rawPacket,
-  ) {
+  ) async {
     _totalCommands++;
     final op = (payload['op'] ?? 'SELECT').toString().toUpperCase();
-    final target = payload['rpc']?.toString() ?? payload['table']?.toString() ?? '-';
+    final target =
+        payload['rpc']?.toString() ?? payload['table']?.toString() ?? '-';
 
-    final previewRaw =
-        rawPacket.length > 140 ? '${rawPacket.substring(0, 140)}...' : rawPacket;
+    final previewRaw = '$command op=$op target=$target';
     _log(
       '[CLIENT #${client.id} (${client.endpoint}) -> SERVER] GOI TIN NHAN (#$_totalCommands): $previewRaw',
     );
@@ -254,8 +310,18 @@ class SmartFoodTcpServer {
 
     final sw = Stopwatch()..start();
     try {
-      final data = store.execute(payload);
+      payload['_clientIp'] = client.remoteIp;
+      payload['_authUid'] = client.authenticatedUid;
+      final data = await store.execute(payload);
       sw.stop();
+
+      if (op == 'AUTH_SIGN_IN' || op == 'AUTH_REGISTER') {
+        if (data is Map && data['uid'] != null) {
+          client.authenticatedUid = data['uid'].toString();
+        }
+      } else if (op == 'RPC' && payload['rpc']?.toString() == 'presence_offline') {
+        client.authenticatedUid = null;
+      }
 
       final responseJson = jsonEncode({
         'command': command,
@@ -338,17 +404,98 @@ class SmartFoodTcpServer {
   }
 }
 
+Map<String, String> _loadEnvFile() {
+  final out = <String, String>{};
+  for (final path in const <String>['server/.env', '.env']) {
+    final f = File(path);
+    if (!f.existsSync()) continue;
+    for (final rawLine in f.readAsLinesSync()) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      final eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      final k = line.substring(0, eq).trim();
+      final v = line.substring(eq + 1).trim();
+      out[k] = v;
+    }
+    break;
+  }
+  return out;
+}
+
 Future<void> main(List<String> args) async {
-  var port = 9000;
+  final fileEnv = _loadEnvFile();
+  String env(String key, String fallback) =>
+      Platform.environment[key] ?? fileEnv[key] ?? fallback;
+
+  var port = int.tryParse(env('PORT', '9000')) ?? 9000;
   if (args.isNotEmpty) {
-    port = int.tryParse(args.first) ?? 9000;
-  } else if (Platform.environment.containsKey('PORT')) {
-    port = int.tryParse(Platform.environment['PORT']!) ?? 9000;
+    port = int.tryParse(args.first) ?? port;
   }
 
-  final storagePath =
-      Platform.environment['DB_PATH'] ?? 'server/data/database.json';
-  final store = TcpDataStore(storagePath: storagePath);
-  final server = SmartFoodTcpServer(store: store, port: port);
-  await server.start();
+  final dbMode = env('DB_MODE', 'postgres').toLowerCase();
+  final jsonPath = env('DB_PATH', 'server/data/database.json');
+  final fallbackJson = env('DB_FALLBACK_JSON', 'false').toLowerCase() == 'true';
+
+  ServerDataStore store;
+  if (dbMode == 'json') {
+    store = TcpDataStore(storagePath: jsonPath);
+  } else {
+    final pgHost = env('DB_HOST', '127.0.0.1');
+    final pgPort = int.tryParse(env('DB_PORT', '5432')) ?? 5432;
+    final pgDb = env('DB_NAME', 'smart_food_life');
+    final pgUser = env('DB_USER', 'postgres');
+    final pgPass = env('DB_PASS', '123456');
+    final pgSsl = env('DB_SSL', 'disable').toLowerCase() == 'require';
+
+    final pgStore = PostgresDataStore(
+      host: pgHost,
+      port: pgPort,
+      database: pgDb,
+      username: pgUser,
+      password: pgPass,
+      useSsl: pgSsl,
+    );
+
+    try {
+      await pgStore.connect();
+      store = pgStore;
+    } catch (e) {
+      if (fallbackJson) {
+        stdout.writeln(
+          '[SERVER WARN] Chua ket noi duoc PostgreSQL ($pgHost:$pgPort/$pgDb): $e -> Tu dong dung JSON Fallback ($jsonPath)',
+        );
+        store = TcpDataStore(storagePath: jsonPath);
+      } else {
+        stderr.writeln('============================================================');
+        stderr.writeln('[SERVER ERROR] Khong ket noi duoc toi PostgreSQL!');
+        stderr.writeln('  Dia chi: $pgUser@$pgHost:$pgPort/$pgDb');
+        stderr.writeln('  Chi tiet: $e');
+        stderr.writeln('  Cach khac phuc nhanh cho nhom:');
+        stderr.writeln('   1) Chay Docker: docker compose up -d');
+        stderr.writeln('   2) Hoac cai PostgreSQL + chay file server/sql/init_full_postgres.sql');
+        stderr.writeln('   3) Hoac dat DB_MODE=json de dung che do JSON offline');
+        stderr.writeln('============================================================');
+        exitCode = 1;
+        return;
+      }
+    }
+  }
+
+  final managed = args.contains('--managed');
+  final server = SmartFoodTcpServer(store: store, port: port, managed: managed);
+  StreamSubscription<String>? control;
+  try {
+    final serving = server.start();
+    if (managed) {
+      control = stdin.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+        if (line.trim() == 'shutdown') unawaited(server.shutdown());
+      });
+    }
+    await serving;
+    if (server._stopping) await server._closed.future;
+  } finally {
+    await control?.cancel();
+    await store.close();
+  }
 }

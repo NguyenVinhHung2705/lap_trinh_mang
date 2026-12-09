@@ -161,6 +161,7 @@ class TcpAuthClient {
 
   AppUser? _currentUser;
   String? _lastPassword;
+  Timer? _presenceTimer;
   final StreamController<AppUser?> _authController =
       StreamController<AppUser?>.broadcast();
 
@@ -194,6 +195,7 @@ class TcpAuthClient {
       final user = AppUser.fromJson(Map<String, dynamic>.from(raw as Map));
       _lastPassword = password;
       _notifyUser(user);
+      _startPresenceHeartbeat(user.uid);
       return TcpUserCredential(user: user);
     } on PostgrestException catch (e) {
       throw TcpAuthException(
@@ -219,6 +221,7 @@ class TcpAuthClient {
       final user = AppUser.fromJson(Map<String, dynamic>.from(raw as Map));
       _lastPassword = password;
       _notifyUser(user);
+      _startPresenceHeartbeat(user.uid);
       return TcpUserCredential(user: user);
     } on PostgrestException catch (e) {
       throw TcpAuthException(
@@ -246,7 +249,51 @@ class TcpAuthClient {
   }
 
   Future<void> signOut() async {
+    final uid = _currentUser?.uid;
+    _presenceTimer?.cancel();
+    _presenceTimer = null;
+    if (uid != null) {
+      // Logout must never be blocked by a slow/disconnected server. Presence
+      // is best-effort; clear the local session immediately.
+      unawaited(
+        ServerClient.instance
+            .rpc('presence_offline', params: {'uid': uid})
+            .catchError((_) => null),
+      );
+    }
     _lastPassword = null;
     _notifyUser(null);
+  }
+
+  /// Re-establishes the server-side identity when the TCP socket was
+  /// reconnected after a server restart or a transient network failure.
+  Future<void> reauthenticateCurrentSession() async {
+    final user = _currentUser;
+    final password = _lastPassword;
+    if (user == null || user.email == null || password == null) {
+      throw const TcpAuthException(
+        code: 'UNAUTHENTICATED',
+        message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+      );
+    }
+    final raw = await ServerClient.instance.executeCommand(
+      command: 'AUTH_SIGN_IN',
+      payload: {
+        'op': 'AUTH_SIGN_IN',
+        'email': user.email,
+        'password': password,
+      },
+    );
+    final refreshed = AppUser.fromJson(Map<String, dynamic>.from(raw as Map));
+    _currentUser = refreshed;
+    _startPresenceHeartbeat(refreshed.uid);
+  }
+
+  void _startPresenceHeartbeat(String uid) {
+    _presenceTimer?.cancel();
+    unawaited(ServerClient.instance.rpc('presence_heartbeat', params: {'uid': uid}).catchError((_) => null));
+    _presenceTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      unawaited(ServerClient.instance.rpc('presence_heartbeat', params: {'uid': uid}).catchError((_) => null));
+    });
   }
 }

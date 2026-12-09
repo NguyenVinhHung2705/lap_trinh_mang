@@ -1,6 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../shared/network/tcp_auth.dart';
+import '../../../auth/presentation/providers/auth_providers.dart' as auth;
 import '../../data/models/recipe.dart';
 import '../../data/recipe_repository.dart';
 import '../../domain/recipe_service.dart';
@@ -18,12 +18,9 @@ final recipeServiceProvider = Provider<RecipeService>((ref) {
 
 /// Current active user UID from Firebase Auth.
 final currentUserIdProvider = Provider<String>((ref) {
-  try {
-    final authUser = FirebaseAuth.instance.currentUser;
-    return authUser?.uid ?? 'guest_user';
-  } catch (_) {
-    return 'guest_user';
-  }
+  // Keep MOD-03 aligned with MOD-02/MOD-05, especially in Local mode where
+  // all modules must use the same mock UID for newly created recipes.
+  return ref.watch(auth.currentUserIdProvider);
 });
 
 /// State provider for search query text filter.

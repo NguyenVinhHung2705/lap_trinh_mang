@@ -132,24 +132,6 @@ class ProfileScreen extends ConsumerWidget {
         title: const Text('Tài khoản'),
         backgroundColor: AppColors.background,
         surfaceTintColor: Colors.transparent,
-        actions: [
-          IconButton(
-            tooltip: 'Đăng xuất',
-            onPressed: () async {
-              try {
-                await ref.read(authRepositoryProvider).signOut();
-                ref.read(isLocalModeProvider.notifier).state = false;
-                ref.invalidate(authStateProvider);
-                if (context.mounted) {
-                  Navigator.of(context).popUntil((route) => route.isFirst);
-                }
-              } catch (error) {
-                if (context.mounted) showAuthMessage(context, error.toString());
-              }
-            },
-            icon: const Icon(Icons.logout),
-          ),
-        ],
       ),
       body: profile.when(
         loading: () => const Center(
@@ -276,8 +258,23 @@ class ProfileScreen extends ConsumerWidget {
                 title: 'Đăng xuất',
                 subtitle: 'Đăng xuất tài khoản trên thiết bị này',
                 onTap: () async {
-                  await ref.read(authRepositoryProvider).signOut();
-                  ref.invalidate(authStateProvider);
+                  try {
+                    await ref.read(authRepositoryProvider).signOut();
+                    ref.read(isLocalModeProvider.notifier).state = false;
+                    ref.invalidate(authStateProvider);
+                    if (context.mounted) {
+                      Navigator.of(context).pushAndRemoveUntil(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const SignInScreen(),
+                        ),
+                        (route) => false,
+                      );
+                    }
+                  } catch (error) {
+                    if (context.mounted) {
+                      showAuthMessage(context, error.toString());
+                    }
+                  }
                 },
               ),
             ],

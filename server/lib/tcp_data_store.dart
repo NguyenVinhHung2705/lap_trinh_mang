@@ -27,9 +27,16 @@ class TcpStoreException implements Exception {
   String toString() => 'TcpStoreException(code: $code, message: $message)';
 }
 
+/// Giao diện chung cho tầng lưu trữ phía Dart TCP Server (PostgreSQL TCP hoặc JSON Offline).
+abstract class ServerDataStore {
+  String get description;
+  Future<dynamic> execute(Map<String, dynamic> payload);
+  Future<void> close();
+}
+
 /// Kho dữ liệu Standalone lưu trực tiếp trên máy Server (`server/data/database.json`).
 /// Không gọi HTTP, HTTPS, WebSocket hay bất kỳ REST API bên ngoài nào.
-class TcpDataStore {
+class TcpDataStore implements ServerDataStore {
   final String storagePath;
   final Random _rng = Random();
   final Map<String, List<Map<String, dynamic>>> _tables =
@@ -38,6 +45,12 @@ class TcpDataStore {
   TcpDataStore({this.storagePath = 'server/data/database.json'}) {
     _loadOrSeed();
   }
+
+  @override
+  String get description => 'JSON Standalone ($storagePath)';
+
+  @override
+  Future<void> close() async {}
 
   static const List<String> _knownTables = <String>[
     'accounts',
@@ -631,7 +644,8 @@ class TcpDataStore {
   }
 
   /// Thực thi 1 lệnh từ Client trên dữ liệu Standalone của Server.
-  dynamic execute(Map<String, dynamic> payload) {
+  @override
+  Future<dynamic> execute(Map<String, dynamic> payload) async {
     final op = (payload['op'] ?? 'SELECT').toString().toUpperCase();
 
     switch (op) {
@@ -650,6 +664,10 @@ class TcpDataStore {
         final params = payload['params'] is Map
             ? Map<String, dynamic>.from(payload['params'] as Map)
             : <String, dynamic>{};
+        // Preserve the identity established by the TCP connection. These
+        // fields are server-owned and must not come from the client payload.
+        params['_authUid'] = payload['_authUid'];
+        params['_clientIp'] = payload['_clientIp'];
         return _executeRpc(rpc, params);
     }
 
@@ -1162,6 +1180,32 @@ class TcpDataStore {
   // ---------------------------------------------------------------------------
   dynamic _executeRpc(String rpcName, Map<String, dynamic> params) {
     switch (rpcName) {
+      case 'admin_list_users':
+        _assertMemoryAdmin(params);
+        return _adminListUsers();
+      case 'admin_create_user':
+        _assertMemoryAdmin(params);
+        final created = _adminCreateUser(params);
+        _persist();
+        return created;
+      case 'admin_update_user':
+        _assertMemoryAdmin(params);
+        final updated = _adminUpdateUser(params);
+        _persist();
+        return updated;
+      case 'admin_delete_user':
+        _assertMemoryAdmin(params);
+        final deleted = _adminDeleteUser(params);
+        _persist();
+        return deleted;
+      case 'presence_heartbeat':
+        final result = _presenceUpdate(params, online: true);
+        _persist();
+        return result;
+      case 'presence_offline':
+        final result = _presenceUpdate(params, online: false);
+        _persist();
+        return result;
       case 'complete_meal_fefo':
         final res = _rpcCompleteMealFefo(params);
         _persist();
@@ -1180,6 +1224,179 @@ class TcpDataStore {
           code: 'PGRST202',
         );
     }
+  }
+
+  void _assertMemoryAdmin(Map<String, dynamic> params) {
+    final callerUid = params['_authUid']?.toString() ?? '';
+    final requestedUid = params['callerUid']?.toString() ?? '';
+    if (callerUid.isEmpty || (requestedUid.isNotEmpty && requestedUid != callerUid)) {
+      throw TcpStoreException(message: 'Phiên đăng nhập không hợp lệ.', code: 'UNAUTHENTICATED');
+    }
+    final profile = _tables['user_profiles']!.firstWhere(
+      (row) => row['id']?.toString() == callerUid,
+      orElse: () => <String, dynamic>{},
+    );
+    final role = profile['role']?.toString().toUpperCase();
+    if (role != 'ADMIN' && role != 'SYSTEM_ADMIN') {
+      throw TcpStoreException(
+        message: 'Bạn không có quyền quản trị tài khoản.',
+        code: 'FORBIDDEN',
+      );
+    }
+  }
+
+  List<Map<String, dynamic>> _adminListUsers() {
+    return _tables['accounts']!.map((account) {
+      final profile = _tables['user_profiles']!.firstWhere(
+        (row) => row['id'] == account['uid'],
+        orElse: () => <String, dynamic>{},
+      );
+      return <String, dynamic>{
+        'uid': account['uid'],
+        'email': account['email'],
+        'display_name': account['display_name'],
+        'phone_number': account['phone_number'],
+        'email_verified': account['email_verified'],
+        'created_at': account['created_at'],
+        'role': profile['role'] ?? 'USER',
+        'last_ip': profile['last_ip'],
+        'last_ip_location': profile['last_ip_location'],
+        'last_seen_at': profile['last_seen_at'],
+        'presence_status': _memoryPresenceStatus(profile),
+      };
+    }).toList();
+  }
+
+  String _memoryPresenceStatus(Map<String, dynamic> profile) {
+    if (profile['is_online'] != true) return 'offline';
+    final raw = DateTime.tryParse(profile['last_seen_at']?.toString() ?? '');
+    if (raw == null) return 'offline';
+    return DateTime.now().toUtc().difference(raw.toUtc()) <=
+            const Duration(minutes: 5)
+        ? 'online'
+        : 'idle';
+  }
+
+  Map<String, dynamic> _adminCreateUser(Map<String, dynamic> params) {
+    final email = (params['email'] ?? '').toString().trim().toLowerCase();
+    final password = (params['password'] ?? '').toString();
+    final displayName = (params['displayName'] ?? '').toString().trim();
+    final role = (params['role'] ?? 'USER').toString().toUpperCase() == 'ADMIN' ? 'ADMIN' : 'USER';
+    if (!email.contains('@') || password.length < 6) {
+      throw TcpStoreException(
+        message: 'Email hoặc mật khẩu không hợp lệ.',
+        code: 'BAD_REQUEST',
+      );
+    }
+    if (_tables['accounts']!.any((a) => a['email'].toString().toLowerCase() == email)) {
+      throw TcpStoreException(
+        message: 'Email này đã được đăng ký.',
+        code: 'email-already-in-use',
+      );
+    }
+    final uid = _generateUuid();
+    final name = displayName.isEmpty ? email.split('@').first : displayName;
+    final now = DateTime.now().toUtc().toIso8601String();
+    _tables['accounts']!.add({
+      'uid': uid,
+      'email': email,
+      'password': password,
+      'display_name': name,
+      'avatar_url': null,
+      'phone_number': params['phoneNumber'],
+      'email_verified': true,
+      'created_at': now,
+      'updated_at': now,
+    });
+    _tables['user_profiles']!.add({
+      'id': uid,
+      'email': email,
+      'display_name': name,
+      'phone_number': params['phoneNumber'],
+      'email_verified': true,
+      'role': role,
+      'created_at': now,
+      'updated_at': now,
+    });
+    return {'uid': uid, 'email': email, 'displayName': name, 'role': role};
+  }
+
+  Map<String, dynamic> _adminUpdateUser(Map<String, dynamic> params) {
+    final uid = params['uid']?.toString() ?? '';
+    final account = _tables['accounts']!.firstWhere(
+      (row) => row['uid'] == uid,
+      orElse: () => <String, dynamic>{},
+    );
+    final profile = _tables['user_profiles']!.firstWhere(
+      (row) => row['id'] == uid,
+      orElse: () => <String, dynamic>{},
+    );
+    if (account.isEmpty) {
+      throw TcpStoreException(message: 'Không tìm thấy tài khoản.', code: 'user-not-found');
+    }
+    if (params.containsKey('displayName')) {
+      account['display_name'] = params['displayName'];
+      profile['display_name'] = params['displayName'];
+    }
+    if (params.containsKey('phoneNumber')) {
+      account['phone_number'] = params['phoneNumber'];
+      profile['phone_number'] = params['phoneNumber'];
+    }
+    if ((params['password'] ?? '').toString().isNotEmpty) {
+      account['password'] = params['password'];
+    }
+    final role = params['role']?.toString().toUpperCase();
+    if (role == 'USER' &&
+        (profile['role']?.toString().toUpperCase() == 'ADMIN' ||
+            profile['role']?.toString().toUpperCase() == 'SYSTEM_ADMIN') &&
+        _tables['user_profiles']!.where((row) {
+          final value = row['role']?.toString().toUpperCase();
+          return value == 'ADMIN' || value == 'SYSTEM_ADMIN';
+        }).length <= 1) {
+      throw TcpStoreException(message: 'Không thể hạ ADMIN cuối cùng xuống USER.', code: 'BAD_REQUEST');
+    }
+    if (role == 'USER' || role == 'ADMIN') profile['role'] = role;
+    account['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    profile['updated_at'] = account['updated_at'];
+    return {'status': 'UPDATED', 'uid': uid};
+  }
+
+  Map<String, dynamic> _adminDeleteUser(Map<String, dynamic> params) {
+    final uid = params['uid']?.toString() ?? '';
+    if (uid == params['callerUid']?.toString()) {
+      throw TcpStoreException(message: 'Không thể tự xóa tài khoản ADMIN đang đăng nhập.', code: 'BAD_REQUEST');
+    }
+    final target = _tables['user_profiles']!.firstWhere(
+      (row) => row['id'] == uid,
+      orElse: () => <String, dynamic>{},
+    );
+    final targetRole = target['role']?.toString().toUpperCase();
+    final adminCount = _tables['user_profiles']!.where((row) {
+      final value = row['role']?.toString().toUpperCase();
+      return value == 'ADMIN' || value == 'SYSTEM_ADMIN';
+    }).length;
+    if ((targetRole == 'ADMIN' || targetRole == 'SYSTEM_ADMIN') && adminCount <= 1) {
+      throw TcpStoreException(message: 'Không thể xóa ADMIN cuối cùng.', code: 'BAD_REQUEST');
+    }
+    _tables['accounts']!.removeWhere((row) => row['uid'] == uid);
+    _tables['user_profiles']!.removeWhere((row) => row['id'] == uid);
+    return {'status': 'DELETED', 'uid': uid};
+  }
+
+  Map<String, dynamic> _presenceUpdate(Map<String, dynamic> params, {required bool online}) {
+    final uid = params['_authUid']?.toString() ?? '';
+    if (uid.isEmpty || (params['uid']?.toString().isNotEmpty == true && params['uid']?.toString() != uid)) {
+      throw TcpStoreException(message: 'Phiên đăng nhập không hợp lệ.', code: 'UNAUTHENTICATED');
+    }
+    final profile = _tables['user_profiles']!.firstWhere(
+      (row) => row['id'] == uid,
+      orElse: () => <String, dynamic>{},
+    );
+    if (profile.isEmpty) return {'status': 'UNKNOWN_USER', 'uid': uid};
+    profile['is_online'] = online;
+    profile['last_seen_at'] = DateTime.now().toUtc().toIso8601String();
+    profile['updated_at'] = profile['last_seen_at'];
+    return {'status': online ? 'ONLINE' : 'OFFLINE', 'uid': uid};
   }
 
   Map<String, dynamic> _rpcCompleteMealFefo(Map<String, dynamic> params) {

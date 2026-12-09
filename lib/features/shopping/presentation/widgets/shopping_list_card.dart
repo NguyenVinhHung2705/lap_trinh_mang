@@ -12,12 +12,14 @@ class ShoppingListCard extends StatelessWidget {
     required this.onTap,
     required this.onRename,
     required this.onDelete,
+    this.onComplete,
   });
 
   final ShoppingList list;
   final VoidCallback onTap;
   final VoidCallback onRename;
   final VoidCallback onDelete;
+  final VoidCallback? onComplete;
 
   @override
   Widget build(BuildContext context) {
@@ -134,6 +136,29 @@ class ShoppingListCard extends StatelessWidget {
                 totalCount: list.totalItems,
                 syncedCount: list.syncedItems,
               ),
+              if (!isCompleted && list.progressPercent >= 100) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Chờ hoàn tất',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Đã mua đủ 100%',
+                  style: TextStyle(
+                    color: AppColors.statusSuccess,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (onComplete != null)
+                  TextButton(
+                    onPressed: onComplete,
+                    child: const Text('Hoàn tất'),
+                  ),
+              ],
             ],
           ),
         ),

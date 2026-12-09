@@ -26,6 +26,22 @@ class PantryRepository {
     PantryMockData.initialMovements,
   );
 
+  /// Shared local catalog projection used by modules that need to display the
+  /// same foods while the app is running in Local/mock mode.
+  static List<Map<String, dynamic>> get memoryFoodCatalog =>
+      _memoryFoods
+          .map(
+            (food) => <String, dynamic>{
+              'id': food.id,
+              'ten': food.name,
+              'ten_danh_muc': food.categoryName,
+              'don_vi_co_so': food.baseUnit,
+              'ma_vach': food.barcode,
+              'hinh_anh': food.imageUrl,
+            },
+          )
+          .toList(growable: false);
+
   static final List<Map<String, String>> _initialDefaultLocations = [
     {
       'id': 'loc_1',
